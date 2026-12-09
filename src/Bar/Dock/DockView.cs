@@ -26,25 +26,73 @@ static class WindowActions
     [DllImport("user32.dll")] static extern void keybd_event(byte vk, byte scan, uint flags, UIntPtr extra);
     [DllImport("user32.dll")] static extern IntPtr GetTopWindow(IntPtr parent);
     [DllImport("user32.dll")] static extern IntPtr GetWindow(IntPtr h, uint cmd);
-    const int SW_MINIMIZE = 6, SW_RESTORE = 9;
+    [DllImport("user32.dll")] static extern bool IsWindow(IntPtr h);
+    [DllImport("user32.dll")] static extern bool GetWindowPlacement(IntPtr h, ref WINDOWPLACEMENT wp);
+    [StructLayout(LayoutKind.Sequential)]
+    struct WINDOWPLACEMENT { public int length, flags, showCmd; public int minX, minY, maxX, maxY; public Native.RECT normal; }
+    const int SW_MINIMIZE = 6, SW_RESTORE = 9, SW_SHOWMAXIMIZED = 3, WPF_RESTORETOMAXIMIZED = 0x2;
 
     /// <summary>
-    /// Up and in front (restored when minimised). Windows refuses the foreground to a program that didn't get the last input
-    /// (the focus lock) – the click on the bar usually counts, but not always: then a released Alt (which lifts the lock, the
-    /// trick Alt+Tab itself relies on), and at last the input of the window in front borrowed for a moment.
+    /// A minimised window back as it was before: maximised when it was maximised (the placement's WPF_RESTORETOMAXIMIZED – a plain
+    /// SW_RESTORE gave some programs back in their small normal size), otherwise restored.
+    /// </summary>
+    public static void Unminimize(IntPtr h)
+    {
+        if (!TaskList.IsIconic(h)) return;
+        var wp = new WINDOWPLACEMENT { length = Marshal.SizeOf<WINDOWPLACEMENT>() };
+        bool max = GetWindowPlacement(h, ref wp) && (wp.flags & WPF_RESTORETOMAXIMIZED) != 0;
+        Native.ShowWindow(h, max ? SW_SHOWMAXIMIZED : SW_RESTORE);
+    }
+
+    static bool InFront(IntPtr h)
+    {
+        var fg = Native.GetForegroundWindow();
+        if (fg == h) return true;
+        // a dialog the window owns came up with it (a program that shows its "save?" box): that is the program in front too
+        return fg != IntPtr.Zero && Native.GetWindow(fg, 4 /* GW_OWNER */) == h;
+    }
+
+    /// <summary>
+    /// Up and in front, as it was before it was minimised (maximised again when it was). Windows refuses the foreground to a
+    /// program that didn't get the last input (the focus lock) – the click on the bar usually counts, but not always: then a
+    /// released Alt (which lifts the lock, the trick Alt+Tab itself relies on), then the input of the window in front borrowed
+    /// for a moment, and at last SwitchToThisWindow (what Alt+Tab calls – it also reaches an elevated program's window, which
+    /// refuses SetForegroundWindow from a program that isn't elevated, and a window on another virtual desktop). When even that
+    /// didn't bring it up, a line in the log says why (the window, its state, what was in front).
     /// </summary>
     public static void Activate(IntPtr h)
     {
-        if (TaskList.IsIconic(h)) Native.ShowWindow(h, SW_RESTORE);
-        if (SetForegroundWindow(h) && Native.GetForegroundWindow() == h) return;
+        if (h == IntPtr.Zero || !IsWindow(h)) return;
+        Unminimize(h);
+        // on another virtual desktop (cloaked): only the switcher's own call moves there
+        if (TaskList.Cloaked(h)) { SwitchToThisWindow(h, true); CheckLater(h, "cloaked"); return; }
+        if (SetForegroundWindow(h) && InFront(h)) return;
         keybd_event(0x12 /* VK_MENU */, 0, 0x2 /* KEYUP */, UIntPtr.Zero);
-        if (SetForegroundWindow(h) && Native.GetForegroundWindow() == h) return;
+        if (SetForegroundWindow(h) && InFront(h)) return;
         var fg = Native.GetForegroundWindow();
         uint fgThread = Native.GetWindowThreadProcessId(fg, out _), me = GetCurrentThreadId();
         bool attached = fgThread != 0 && fgThread != me && AttachThreadInput(me, fgThread, true);
         try { BringWindowToTop(h); SetForegroundWindow(h); }
         finally { if (attached) AttachThreadInput(me, fgThread, false); }
-        if (Native.GetForegroundWindow() != h) SwitchToThisWindow(h, true); // an elevated window
+        if (InFront(h)) return;
+        // an elevated window (UIPI: SetForegroundWindow and ShowWindow from here are refused), or the lock still on
+        SwitchToThisWindow(h, true);
+        CheckLater(h, "fallbacks");
+    }
+
+    /// <summary>SwitchToThisWindow works asynchronously: a moment later, still not in front means it failed – noted in the log for diagnosis.</summary>
+    static void CheckLater(IntPtr h, string path)
+    {
+        var t = new System.Windows.Threading.DispatcherTimer { Interval = TimeSpan.FromMilliseconds(400) };
+        t.Tick += (_, _) =>
+        {
+            t.Stop();
+            if (!IsWindow(h) || InFront(h)) return;
+            var fg = Native.GetForegroundWindow();
+            Native.GetWindowThreadProcessId(h, out var pid);
+            Log.Error($"dock activate: {path} – window {h} \"{TaskList.Title(h)}\" ({TaskList.ExeOf(pid) ?? "pid " + pid}) iconic={TaskList.IsIconic(h)} cloaked={TaskList.Cloaked(h)}; in front {fg} \"{TaskList.Title(fg)}\" ({Native.ClassName(fg)})");
+        };
+        t.Start();
     }
 
     /// <summary>Of these windows, the one highest in the Z order (the one used last).</summary>
@@ -153,6 +201,16 @@ sealed class DockView : Canvas
     IntPtr _fgAtPress;
     /// <summary>The window in front before the bar itself took a click (a click on the bar activates it first).</summary>
     IntPtr _realFront = Native.GetForegroundWindow();
+
+    /// <summary>
+    /// The bar's own passing windows – any monitor's bar, its panels (a stack's island, the calendar, the search) and the window
+    /// previews: taking the front for a click on them is not a program coming in front.
+    /// </summary>
+    static bool Passing(IntPtr hwnd) =>
+        BarWindow.IsBar(hwnd) || System.Windows.Interop.HwndSource.FromHwnd(hwnd)?.RootVisual is BarPanel or WindowPreview;
+
+    /// <summary>What the click's toggle compares with: the window in front, or the one in front before when nothing or the bar's own (passing) window is.</summary>
+    IntPtr PressFront(IntPtr fg) => fg == IntPtr.Zero || Passing(fg) ? _realFront : fg;
     /// <summary>The magnifier at the dock's start (the search's field opens over it); it grows with the icons.</summary>
     public const string SearchKey = "::search";
     /// <summary>The stack the dragged icon is over: dropped there, the program goes into it.</summary>
@@ -198,7 +256,7 @@ sealed class DockView : Canvas
             _preview.Dismiss();
             if (shown.Count == 0) return;
             var top = WindowActions.Topmost(shown);
-            foreach (var w in shown.Where(w => w != top)) { if (TaskList.IsIconic(w)) Native.ShowWindow(w, 9 /* SW_RESTORE */); WindowActions.Activate(w); }
+            foreach (var w in shown.Where(w => w != top)) { WindowActions.Unminimize(w); WindowActions.Activate(w); }
             WindowActions.Activate(top); // the one used last ends on top
         };
         _preview.CloseRequested += h => { WindowActions.Close(h); ScheduleRefresh(); _preview.Dismiss(); };
@@ -287,7 +345,7 @@ sealed class DockView : Canvas
             Native.GetWindowThreadProcessId(hwnd, out var pid);
             if (pid == (uint)Environment.ProcessId)
             {
-                if (!BarWindow.IsBar(hwnd)) _realFront = hwnd; // the board, a dialog: in front; a bar taking a click: not
+                if (!Passing(hwnd)) _realFront = hwnd; // the board, a dialog: in front; a bar, an island or a preview taking a click: not
                 return;
             }
             _realFront = hwnd;
@@ -412,12 +470,23 @@ sealed class DockView : Canvas
             var mine = _bar.MonitorHandle;
             tasks = tasks.Where(t => BarWindow.MonitorOf(t.Hwnd) == mine).ToList();
         }
+        // Store programs pinned with a file an update took away: pointed at the new version (and their package's app id kept)
+        if (PackagedApps.Repair(S.DockPins))
+        {
+            SettingsStore.Save(S);
+            // the pinned icons read again below (a stack's island reads its tiles each time it opens)
+            foreach (var pe in _entries.Where(x => x.Pin is { Items: null })) pe.Img.Source = null;
+        }
         var groups = new Dictionary<string, List<TaskList.Task>>(StringComparer.OrdinalIgnoreCase);
         var pinByExe = S.DockPins.Where(p => !string.IsNullOrEmpty(p.Exe)).GroupBy(p => p.Exe!, StringComparer.OrdinalIgnoreCase).ToDictionary(g => g.Key, g => g.First().Key, StringComparer.OrdinalIgnoreCase);
+        var pinByPackage = S.DockPins.Where(p => p.Items == null && PackagedApps.IsPackageAppId(p.AppId)).GroupBy(p => p.AppId!, StringComparer.OrdinalIgnoreCase).ToDictionary(g => g.Key, g => g.First().Key, StringComparer.OrdinalIgnoreCase);
         foreach (var t in tasks)
         {
-            // a program pinned by its file groups its windows under the pin even when they carry an app id of their own
-            var key = t.Exe != null && pinByExe.TryGetValue(t.Exe, out var pk) ? pk : t.Group;
+            // a program pinned by its file groups its windows under the pin even when they carry an app id of their own; a Store
+            // program under the pin of its package's app (pinned from the search, or its folder changed with an update)
+            var key = t.Exe != null && pinByExe.TryGetValue(t.Exe, out var pk) ? pk
+                : pinByPackage.Count > 0 && PackagedApps.IsPackaged(t.Exe) && AppBadges.PackageAppId(t.Pid) is { } pa && pinByPackage.TryGetValue(pa, out var pp) ? pp
+                : t.Group;
             if (!groups.TryGetValue(key, out var l)) groups[key] = l = new();
             l.Add(t);
         }
@@ -560,9 +629,20 @@ sealed class DockView : Canvas
     }
 
     /// <summary>The windows of all icons that belong to this program (by its file or app id).</summary>
-    int Matching(string? exe, string? appId) => _entries.SelectMany(x => x.Windows).Count(w =>
+    int Matching(string? exe, string? appId) => _entries.SelectMany(x => x.Windows).Count(w => Runs(w, exe, appId));
+
+    /// <summary>The window is this program's: the same file, the same app id, or a Store program's window of the package app.</summary>
+    static bool Runs(TaskList.Task w, string? exe, string? appId) =>
         !string.IsNullOrEmpty(exe) && string.Equals(w.Exe, exe, StringComparison.OrdinalIgnoreCase)
-        || !string.IsNullOrEmpty(appId) && string.Equals(w.AppId, appId, StringComparison.OrdinalIgnoreCase));
+        || !string.IsNullOrEmpty(appId) && (string.Equals(w.AppId, appId, StringComparison.OrdinalIgnoreCase)
+            || PackagedApps.IsPackageAppId(appId) && PackagedApps.IsPackaged(w.Exe) && string.Equals(AppBadges.PackageAppId(w.Pid), appId, StringComparison.OrdinalIgnoreCase));
+
+    /// <summary>
+    /// The app id a pin of this window keeps: a Store program's package app ("family!app" – what starts it and gives its icon after
+    /// every update moves its folder), else the window's own.
+    /// </summary>
+    static string? PinAppId(TaskList.Task? w) =>
+        w == null ? null : PackagedApps.IsPackaged(w.Exe) && AppBadges.PackageAppId(w.Pid) is { } pa ? pa : w.AppId;
 
     const double HopMs = 620, LaunchMaxMs = 8000, AppearMs = 240, LeaveMs = 200;
 
@@ -663,7 +743,7 @@ sealed class DockView : Canvas
         // a stack opens its island when the pointer rests on it (Ustawienia → Dock), and closes when the pointer leaves it and the island
         e.Visual.MouseEnter += (_, _) => { if (e.Pin?.Items != null) StackIsland.HoverEnter(e.Pin, e.Visual, _bar, this); };
         e.Visual.MouseLeave += (_, _) => StackIsland.HoverLeave();
-        e.Visual.MouseLeftButtonDown += (_, ev) => { var fg = Native.GetForegroundWindow(); _fgAtPress = fg == _bar.Hwnd || fg == IntPtr.Zero ? _realFront : fg; _pressed = e; _pressAt = ev.GetPosition(this); e.Visual.CaptureMouse(); ev.Handled = true; };
+        e.Visual.MouseLeftButtonDown += (_, ev) => { var fg = Native.GetForegroundWindow(); _fgAtPress = PressFront(fg); _pressed = e; _pressAt = ev.GetPosition(this); e.Visual.CaptureMouse(); ev.Handled = true; };
         e.Visual.MouseLeftButtonUp += (_, ev) =>
         {
             ev.Handled = true;
@@ -1011,7 +1091,7 @@ sealed class DockView : Canvas
             // into the stack: a pinned program moves there from the dock, a running one is added
             _dragging = null;
             var w0 = dragged.Windows.FirstOrDefault();
-            var pin = dragged.Pin ?? new DockPin { Key = dragged.Key, Exe = w0?.Exe, AppId = w0?.AppId, Name = dragged.Name };
+            var pin = dragged.Pin ?? new DockPin { Key = dragged.Key, Exe = w0?.Exe, AppId = PinAppId(w0), Name = dragged.Name };
             if (dragged.Pin != null) S.DockPins.Remove(dragged.Pin);
             if (!into.Any(x => string.Equals(x.Key, pin.Key, StringComparison.OrdinalIgnoreCase))) into.Add(pin);
             _refreshAfterDrop = false;
@@ -1061,7 +1141,7 @@ sealed class DockView : Canvas
         var e = _entries.Where(x => x.Key != SearchKey).Skip(n - 1).FirstOrDefault();
         if (e == null) return;
         var fg = Native.GetForegroundWindow(); // the toggle judges by the window in front now, not by the last mouse press
-        _fgAtPress = fg == _bar.Hwnd || fg == IntPtr.Zero ? _realFront : fg;
+        _fgAtPress = PressFront(fg);
         if (e.Pin?.Items != null) { _preview.Dismiss(); StackIsland.Toggle(e.Pin, e.Visual, _bar, this); return; }
         if (newWindow) { _preview.Dismiss(); Launch(e); return; }
         Click(e);
@@ -1071,9 +1151,7 @@ sealed class DockView : Canvas
     public void ActivateOrLaunch(DockPin pin)
     {
         // on any monitor (a bar on every monitor shows only its own)
-        var windows = _allTasks.Where(w =>
-            !string.IsNullOrEmpty(pin.Exe) && string.Equals(w.Exe, pin.Exe, StringComparison.OrdinalIgnoreCase)
-            || !string.IsNullOrEmpty(pin.AppId) && string.Equals(w.AppId, pin.AppId, StringComparison.OrdinalIgnoreCase)).Select(w => w.Hwnd).ToList();
+        var windows = _allTasks.Where(w => Runs(w, pin.Exe, pin.AppId)).Select(w => w.Hwnd).ToList();
         if (windows.Count > 0) { WindowActions.Activate(WindowActions.Topmost(windows)); return; }
         ShellIcons.Launch(pin.Exe, pin.Args, pin.AppId);
         // its own icon hops when the dock has one (pinned there too), otherwise the stack's that holds it
@@ -1089,7 +1167,7 @@ sealed class DockView : Canvas
     {
         var here = _entries.Where(x => x.Windows.Count > 0 && x.Pin?.Items == null).Select(x => new DockPin
         {
-            Key = x.Key, Exe = x.Windows[0].Exe, AppId = x.Windows[0].AppId, Name = x.Name,
+            Key = x.Key, Exe = x.Windows[0].Exe, AppId = PinAppId(x.Windows[0]), Name = x.Name,
         }).ToList();
         if (!OwnOnly) return here;
         // a bar on every monitor: the programs on the other monitors too
@@ -1097,7 +1175,7 @@ sealed class DockView : Canvas
         var elsewhere = _allTasks.Where(t => !known.Contains(t.Group) && (t.Exe == null || !here.Any(p => string.Equals(p.Exe, t.Exe, StringComparison.OrdinalIgnoreCase))))
             .GroupBy(t => t.Group, StringComparer.OrdinalIgnoreCase)
             .Select(g => g.First())
-            .Select(t => new DockPin { Key = t.Group, Exe = t.Exe, AppId = t.AppId, Name = ShellIcons.Name(t.Group, t.Exe, t.AppId, t.Title) });
+            .Select(t => new DockPin { Key = t.Group, Exe = t.Exe, AppId = PinAppId(t), Name = ShellIcons.Name(t.Group, t.Exe, t.AppId, t.Title) });
         return here.Concat(elsewhere);
     }
 
@@ -1155,7 +1233,7 @@ sealed class DockView : Canvas
                 si.Click += (_, _) =>
                 {
                     var w0 = e.Windows.FirstOrDefault();
-                    stack.Items!.Add(new DockPin { Key = e.Key, Exe = e.Pin?.Exe ?? w0?.Exe, AppId = e.Pin?.AppId ?? w0?.AppId, Args = e.Pin?.Args, Name = e.Name });
+                    stack.Items!.Add(new DockPin { Key = e.Key, Exe = e.Pin?.Exe ?? w0?.Exe, AppId = e.Pin?.AppId ?? PinAppId(w0), Args = e.Pin?.Args, Name = e.Name });
                     PinsChanged();
                 };
                 into.Items.Add(si);
@@ -1184,7 +1262,7 @@ sealed class DockView : Canvas
     {
         var first = e.Windows.FirstOrDefault();
         if (first == null) return;
-        S.DockPins.Add(new DockPin { Key = e.Key, Exe = first.Exe, AppId = first.AppId, Name = e.Name });
+        S.DockPins.Add(new DockPin { Key = e.Key, Exe = first.Exe, AppId = PinAppId(first), Name = e.Name });
         PinsChanged();
     }
 

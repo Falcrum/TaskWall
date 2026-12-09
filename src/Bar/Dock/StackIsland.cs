@@ -654,7 +654,8 @@ static class StackIsland
         string name;
         try { name = System.Diagnostics.FileVersionInfo.GetVersionInfo(exe).FileDescription ?? ""; } catch { name = ""; }
         if (string.IsNullOrWhiteSpace(name)) name = System.IO.Path.GetFileNameWithoutExtension(dlg.FileName);
-        return new DockPin { Key = exe.ToLowerInvariant(), Exe = exe, Args = args.Length > 0 ? args : null, Name = name.Trim() };
+        // a Store program's file (WindowsApps): its package's app id too – what starts it after an update moves the folder
+        return new DockPin { Key = exe.ToLowerInvariant(), Exe = exe, Args = args.Length > 0 ? args : null, AppId = PackagedApps.IsPackaged(exe) ? PackagedApps.AppIdFor(exe) : null, Name = name.Trim() };
     }
 
     /// <summary>A program's icon (its path written with \ – the shell doesn't read C:/…).</summary>

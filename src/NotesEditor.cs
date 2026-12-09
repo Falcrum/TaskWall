@@ -121,6 +121,12 @@ public sealed class NotesEditor : DockPanel
         _box.PreviewKeyDown += OnKey;
         _box.AddHandler(TextInputEvent, new TextCompositionEventHandler((_, e) => { if (e.Text is "*" or "_" or "~" or "`" or ")") InlineAuto(); }), true);
         _box.PreviewMouseLeftButtonDown += OnBoxMouseDown;
+        // over a check box the arrow, not the text's I-beam: the editor's own handler sets the I-beam first (handled), this one
+        // (handledEventsToo) overrides it only while the pointer is on the box
+        _box.AddHandler(Mouse.QueryCursorEvent, new QueryCursorEventHandler((_, e) =>
+        {
+            if (OverCheckBox(e.GetPosition(_box)) is not null) { e.Cursor = Cursors.Arrow; e.Handled = true; }
+        }), true);
         _box.SelectionChanged += (_, _) => { KeepCaretAfterCheck(); QueueMarks(); };
         _box.AddHandler(Hyperlink.RequestNavigateEvent, new RequestNavigateEventHandler((_, e) =>
         {
@@ -611,12 +617,18 @@ public sealed class NotesEditor : DockPanel
         p.Tag = null;
     }
 
+    /// <summary>The to-do line whose "☐" / "☑" is under the point (in the editor's coordinates), or null when the point isn't on a box.</summary>
+    Paragraph? OverCheckBox(Point at)
+    {
+        var pos = _box.GetPositionFromPoint(at, false);
+        if (pos?.Paragraph is not { } p || !IsTodo(p)) return null;
+        return new TextRange(p.ContentStart, pos).Text.Length > 1 ? null : p; // past the box: the line's text
+    }
+
     /// <summary>A click on "☐" / "☑" ticks it.</summary>
     void OnBoxMouseDown(object sender, MouseButtonEventArgs e)
     {
-        var pos = _box.GetPositionFromPoint(e.GetPosition(_box), false);
-        if (pos?.Paragraph is not { } p || !IsTodo(p)) return;
-        if (new TextRange(p.ContentStart, pos).Text.Length > 1) return; // not on the box
+        if (OverCheckBox(e.GetPosition(_box)) is not { } p) return;
         e.Handled = true;
         _box.BeginChange();
         SetCheck(p, !IsTodoChecked(p));
