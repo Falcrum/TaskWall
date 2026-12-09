@@ -274,7 +274,7 @@ public sealed class ImportWindow : DarkWindow
         var sp = new StackPanel();
         Grid.SetColumn(sp, 1);
         sp.Children.Add(Label(r.Title));
-        var meta = string.Join("  ·  ", new[] { r.Status, r.Priority, r.Estimate is > 0 ? r.Estimate.Value.ToString("0.#", BoardWindow.Pl) + "h" : null }.Where(s => !string.IsNullOrEmpty(s)));
+        var meta = string.Join("  ·  ", new[] { r.Status, r.Priority == null ? null : BoardWindow.PriorityShown(r.Priority), r.Estimate is > 0 ? r.Estimate.Value.ToString("0.#", BoardWindow.Pl) + "h" : null }.Where(s => !string.IsNullOrEmpty(s)));
         if (meta.Length > 0) sp.Children.Add(Label(meta, 11, "FgFaint"));
         g.Children.Add(sp);
 

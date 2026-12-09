@@ -112,6 +112,21 @@ static partial class L
         ("wszystkie skróty", "all shortcuts"),
         ("Pomiń", "Skip"),
         ("Zaczynamy", "Let's start"),
+        // help: "Jak zacząć"
+        ("Jak zacząć", "Getting started"),
+        ("jutro Raport 14-16 !!", "tomorrow Report 2-4pm !!"),
+        ("jutro, 14:00–16:00 (estymacja 2 h), średni priorytet", "tomorrow, 14:00–16:00 (2 h estimate), medium priority"),
+        ("pt 2h Review #art", "fri 2h Review #art"),
+        ("w piątek, 2 godziny, kategoria ART", "on Friday, 2 hours, category ART"),
+        ("za 3 dni Telefon do banku", "in 3 days Call the bank"),
+        ("za trzy dni, bez godziny", "in three days, no time"),
+        ("Wpisz zadanie w polu „Dodaj” u góry dnia i naciśnij Enter. Dzień, godziny, estymację, priorytet i kategorię rozpoznasz po zwykłych słowach – nie trzeba klikać w żadne pola. Zadanie odhaczysz paskiem po lewej, przeniesiesz przeciągnięciem, a Ctrl+K otwiera paletę ze wszystkimi poleceniami. Poniżej pełna lista; przykłady:",
+            "Type a task in the “Add” field at the top of a day and press Enter. The day, hours, estimate, priority and category are picked out of plain words – no fields to click. Tick a task with the bar on its left, move it by dragging, and Ctrl+K opens a palette with every command. The full list is below; examples:"),
+        // report
+        ("{0} z {1}", "{0} of {1}"),
+        ("jeszcze nic nie odhaczono", "nothing ticked off yet"),
+        ("(do dziś)", "(up to today)"),
+        ("DŁUGO W JEDNYM STANIE – {0}+ DNI ({1})", "LONG IN ONE STATE – {0}+ DAYS ({1})"),
     };
 
     /// <summary>Settings search, basic / advanced.</summary>

@@ -975,7 +975,7 @@ public sealed class Category
         : new() { new() { Name = "Meeting", Color = "#8C9BFF" }, new() { Name = "ART", Color = "#F07AAE" }, new() { Name = "VFX", Color = "#4CC3D4" }, new() { Name = "Review", Color = "#F2A65A" }, new() { Name = "Bug", Color = "#EE6E6E" } };
 }
 
-/// <summary>A kind of day mark (HO, BŚU, Urlop …) – a list per account, editable in the settings.</summary>
+/// <summary>A kind of day mark (ZD, UW, L4; older boards HO, BŚU …) – a list per account, editable in the settings.</summary>
 public sealed class MarkType
 {
     public string Code { get; set; } = "";
@@ -983,7 +983,7 @@ public sealed class MarkType
     public string Color { get; set; } = "#3BB8C9";
     /// <summary>"ring" = only a coloured frame (the day keeps showing its tasks), "fill" = coloured day; null = HO ring, others fill.</summary>
     public string? Style { get; set; }
-    [JsonIgnore] public bool Ring => Style == null ? Code == "HO" : Style == "ring";
+    [JsonIgnore] public bool Ring => Style == null ? Code is "HO" or "ZD" : Style == "ring";
     /// <summary>Fields of a newer version, kept as they are.</summary>
     [JsonExtensionData] public Dictionary<string, System.Text.Json.JsonElement>? Extra { get; set; }
     /// <summary>A copy for editing (every field: the days a year, a newer version's fields).</summary>
@@ -1001,15 +1001,15 @@ public sealed class MarkType
         ? new()
         : new()
         {
-            new() { Code = "HO", Label = "Home Office", Color = "#3BB8C9" },
-            new() { Code = "BŚU", Label = "Brak Świadczenia Usług", Color = LeaveBlue, Allowance = 27 },
-            new() { Code = "ZL", Label = "Zwolnienie lekarskie", Color = SickPink, Allowance = 33 },
+            new() { Code = "ZD", Label = "Praca zdalna", Color = "#3BB8C9" },
+            new() { Code = "UW", Label = "Urlop", Color = LeaveBlue, Allowance = 26 },
+            new() { Code = "L4", Label = "Zwolnienie lekarskie", Color = SickPink, Allowance = null },
         };
 
     /// <summary>The mark's short name as shown: in English BŚU = PTO (paid time off), ZL = SL (sick leave).</summary>
-    public static string Show(string? code) => code == null ? "" : !L.En ? code : code switch { "BŚU" => "PTO", "ZL" => "SL", _ => code };
+    public static string Show(string? code) => code == null ? "" : !L.En ? code : code switch { "BŚU" => "PTO", "ZL" => "SL", "ZD" => "Remote", "UW" => "PTO", "L4" => "Sick leave", _ => code };
 
-    public static string ShowLabel(string code, string label) => !L.En ? label : code switch { "BŚU" => "Paid time off", "ZL" => "Sick leave", _ => label };
+    public static string ShowLabel(string code, string label) => !L.En ? label : code switch { "BŚU" => "Paid time off", "ZL" => "Sick leave", "ZD" => "Remote work", "UW" => "Paid time off", "L4" => "Sick leave", _ => label };
 }
 
 /// <summary>An iCal (.ics) feed, e.g. Google Calendar's "secret address in iCal format".</summary>

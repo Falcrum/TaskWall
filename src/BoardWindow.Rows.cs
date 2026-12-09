@@ -519,6 +519,10 @@ public partial class BoardWindow
         _ => Color.FromRgb(0x8A, 0x90, 0x9E),
     };
 
+    /// <summary>A priority as shown: the plain English / Polish names (Notion's "High / Medium / Low") in the UI language; the stored value is untouched, other names stay as they are.</summary>
+    public static string PriorityShown(string priority) =>
+        priority.Trim().ToLowerInvariant() is "high" or "medium" or "low" or "wysoki" or "średni" or "niski" ? SmartAdd.PriorityName(PriorityLevel(priority)) : priority;
+
     public static int PriorityRank(string? p) => string.IsNullOrEmpty(p) ? 9 : 3 - PriorityLevel(p);
 
     FrameworkElement PriorityPill(string priority) => new Border
@@ -527,7 +531,7 @@ public partial class BoardWindow
         CornerRadius = new CornerRadius(4),
         Padding = new Thickness(5, 0, 5, 1),
         Margin = new Thickness(0, 0, 7, 0),
-        Child = new TextBlock { Text = priority, FontSize = 10.5, Foreground = Brushes.White },
+        Child = new TextBlock { Text = PriorityShown(priority), FontSize = 10.5, Foreground = Brushes.White },
     };
 
     void OpenLink(TaskItem t)

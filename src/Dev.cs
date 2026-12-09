@@ -348,7 +348,7 @@ static class Dev
             markStore.SetDayMark("2026-10-21", "BŚU");
             Check("repeating mark + removed by hand on one day + a mark by hand", markStore.DayMark("2026-10-09") == "HO" && markStore.DayMark("2026-10-16") == null
                 && markStore.DayMark("2026-10-21") == "BŚU" && markStore.DayMark("2026-10-22") == null);
-            Check("private account starts without HO/BŚU", new BoardStore("private").MarkTypes.Count == 0 && markStore.MarkTypes.Any(m => m.Code == "HO"));
+            Check("private account starts without HO/BŚU", new BoardStore("private").MarkTypes.Count == 0 && markStore.MarkTypes.Any(m => m.Code == "ZD"));
             Check("meeting: 14-15:30 / o 10 + 30 min / 9:30–10",
                 AlarmService.ParseMeeting("14-15:30 Sprint", null, out var ms1, out var me1, out var mr1) && ms1 == new TimeSpan(14, 0, 0) && me1 == new TimeSpan(15, 30, 0) && mr1 == "Sprint"
                 && AlarmService.ParseMeeting("Daily o 10", 0.5, out var ms2, out var me2, out var mr2) && ms2 == new TimeSpan(10, 0, 0) && me2 == new TimeSpan(10, 30, 0) && mr2 == "Daily"
