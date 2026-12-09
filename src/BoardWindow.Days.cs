@@ -111,6 +111,17 @@ public partial class BoardWindow
         return sum;
     }
 
+    /// <summary>The day's full name in capitals: ŚRODA / WEDNESDAY.</summary>
+    static string DayNameFull(DateTime d) => Pl.DateTimeFormat.GetDayName(d.DayOfWeek).ToUpper(Pl);
+
+    /// <summary>A day planned over its working hours: a warning amber, not the red of errors.</summary>
+    static readonly Color OverAmber = Color.FromRgb(0xF2, 0xA6, 0x5A);
+
+    /// <summary>How wide <paramref name="s"/> is in the font of <paramref name="tb"/>.</summary>
+    static double TextWidth(TextBlock tb, string s) =>
+        new FormattedText(s, Pl, FlowDirection.LeftToRight, new Typeface(tb.FontFamily, tb.FontStyle, tb.FontWeight, tb.FontStretch), tb.FontSize, Brushes.Black,
+            VisualTreeHelper.GetDpi(tb).PixelsPerDip).WidthIncludingTrailingWhitespace;
+
     FrameworkElement BuildDay(DateTime date, List<TaskItem> tasks, int archivedDone, bool firstCol, bool firstRow, bool compact, bool outside, int week = 0)
     {
         var key = DayKey(date);
@@ -120,7 +131,7 @@ public partial class BoardWindow
         var events = CalendarService.On(date);
         var holidayNames = events.Where(e => e.IsHoliday).Select(e => e.Title).ToList();
         if (dayOff != null && !holidayNames.Any(n => n.Equals(dayOff, StringComparison.OrdinalIgnoreCase))) holidayNames.Insert(0, dayOff);
-        bool red = IsWeekend(date) || dayOff != null;
+        bool off = IsWeekend(date) || dayOff != null; // a day off: quieter (grey), never red – red is for overdue / errors
         var mark = Store.DayMark(key);
         var markInfo = Store.MarkTypeFor(mark);
         Color? markColor = markInfo != null ? ParseColor(markInfo.Color) : mark != null ? Color.FromRgb(0x9A, 0xA1, 0xB2) : null;
@@ -133,9 +144,9 @@ public partial class BoardWindow
         };
         // today: a frame in the accent and its header (above the progress bar) tinted – no line that competes with the bar
         var accentNow = ((SolidColorBrush)Res("AccentBrush")).Color;
-        // days off (weekends, public holidays) tinted like a BŚU day, in their red
+        // days off (weekends, public holidays) a touch of the theme's ink – set apart, without an alarm colour
         Brush normalBg = markColor is { } mc && markInfo?.Ring != true ? B(A(mc, 0x16)) // a "ring" mark (HO) only shows its badge
-            : red ? B(A(WeekendRed, 0x0E))
+            : off ? B(Th.Ink(Th.Light ? (byte)0x0C : (byte)0x08))
             : Brushes.Transparent;
         var inner = new Border
         {
@@ -155,25 +166,36 @@ public partial class BoardWindow
         var dock = new DockPanel();
         inner.Child = dock;
 
-        // ----- header -----
+        // ----- header: two lines -----
+        // 1st: "9 ŚRODA" (the day's mark, a holiday's name) – the done count on the right
+        // 2nd: the weather (Settings → Pogoda: off / basic / full) – the planned hours on the right
+        // weather off: one line, the numbers side by side
+        bool weatherRow = S.Weather.Ready && S.Weather.CellDetail != "off";
         var header = new Grid { Margin = new Thickness(0, 0, 0, compact ? 2 : 5) };
-        header.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto, SharedSizeGroup = $"W{week}H" }); // same header height across the week
+        header.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto, SharedSizeGroup = $"W{week}H0" }); // same header height across the week
+        if (weatherRow) header.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto, SharedSizeGroup = $"W{week}H1" });
         header.ColumnDefinitions.Add(new ColumnDefinition());
         header.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
         DockPanel.SetDock(header, Dock.Top);
-        var nameColor = red ? B(WeekendRed) : isPast && !isToday ? Res("FgDim") : Res("Fg");
-        var dateColor = red ? B(WeekendRed) : isToday ? Res("AccentBrush") : Res("FgDim");
-        var left = new StackPanel();
-        var nameRow = new WrapPanel();
-        nameRow.Children.Add(new TextBlock { Text = DayName(date), FontWeight = FontWeights.Bold, FontSize = 11.5, Foreground = nameColor, VerticalAlignment = VerticalAlignment.Center });
-        if (compact)
-            nameRow.Children.Add(new TextBlock
-            {
-                Text = " " + (date.Day == 1 ? date.ToString("d MMM", Pl) : date.Day.ToString()),
-                FontSize = 11.5, FontWeight = isToday ? FontWeights.Bold : FontWeights.SemiBold, Foreground = dateColor, VerticalAlignment = VerticalAlignment.Center,
-            });
+        // today in the accent; days off and past days in a quieter grey
+        var numColor = isToday ? Res("AccentBrush") : off || isPast ? Res("FgDim") : Res("Fg");
+        var nameColor = isToday ? Res("Fg") : off || isPast ? Res("FgDim") : Res("Fg");
+        var line1 = new Grid();
+        line1.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+        line1.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+        line1.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+        // the month with the number on the 1st of a month (and the board's first day in the week views): "1 gru · WTOREK"
+        bool withMonth = date.Day == 1 || (!compact && firstCol && firstRow);
+        string num = withMonth ? date.ToString("d MMM", Pl) : date.Day.ToString(), sep = withMonth ? " · " : " ";
+        var nameText = new TextBlock { FontSize = 11.5, FontWeight = FontWeights.Bold, VerticalAlignment = VerticalAlignment.Center, TextWrapping = TextWrapping.NoWrap };
+        var nameRun = new Run(sep + DayNameFull(date)) { Foreground = nameColor };
+        nameText.Inlines.Add(new Run(num) { Foreground = numColor });
+        nameText.Inlines.Add(nameRun);
+        line1.Children.Add(nameText);
+        Border? badge = null;
         if (markColor is { } mcol)
-            nameRow.Children.Add(new Border
+        {
+            badge = new Border
             {
                 Background = B(mcol),
                 CornerRadius = new CornerRadius(4),
@@ -182,48 +204,45 @@ public partial class BoardWindow
                 VerticalAlignment = VerticalAlignment.Center,
                 ToolTip = (markInfo?.Label ?? mark) + (Store.SeriesMark(key) == mark ? L.T("  ·  powtarzane") : ""),
                 Child = new TextBlock { Text = MarkType.Show(mark), FontSize = 9.5, FontWeight = FontWeights.Bold, Foreground = Brushes.White },
-            });
-        left.Children.Add(nameRow);
-        if (!compact)
-        {
-            var dateText = new TextBlock { FontSize = 10.5, FontWeight = isToday ? FontWeights.Bold : FontWeights.Normal, Foreground = dateColor };
-            dateText.Inlines.Add(new Run(date.Day == 1 || (firstCol && firstRow) ? date.ToString("d MMM", Pl) : date.Day.ToString()));
-            left.Children.Add(dateText);
+            };
+            Grid.SetColumn(badge, 1);
+            line1.Children.Add(badge);
         }
         if (holidayNames.Count > 0)
         {
-            // the holiday goes into the date line (the header keeps its three lines)
+            // the holiday's name after the day's, in a calm tone (cut short when there is no room; whole in its tip)
             var holiday = new TextBlock
             {
                 Text = string.Join(" · ", holidayNames.Distinct()),
                 FontSize = 10, TextTrimming = TextTrimming.CharacterEllipsis, TextWrapping = TextWrapping.NoWrap,
-                Foreground = dayOff != null ? B(A(WeekendRed, 0xD0)) : Res("FgFaint"),
+                Foreground = Res("FgFaint"), VerticalAlignment = VerticalAlignment.Center, Margin = new Thickness(7, 1, 0, 0),
                 ToolTip = string.Join("\n", holidayNames.Distinct()) + (dayOff != null ? "\n" + L.T("(dzień ustawowo wolny)") : ""),
             };
-            if (left.Children.Count > 1 && left.Children[^1] is TextBlock dateLine)
-            {
-                left.Children.RemoveAt(left.Children.Count - 1);
-                var line = new DockPanel { LastChildFill = true };
-                DockPanel.SetDock(dateLine, Dock.Left);
-                holiday.Margin = new Thickness(6, 0, 0, 0);
-                holiday.VerticalAlignment = VerticalAlignment.Bottom;
-                line.Children.Add(dateLine);
-                line.Children.Add(holiday);
-                left.Children.Add(line);
-            }
-            else left.Children.Add(holiday);
+            Grid.SetColumn(holiday, 2);
+            line1.Children.Add(holiday);
         }
-        // weather (Settings → Pogoda): the third line on the left – "☁ 13° / 4°   ☂ 35%   ≋ 12 km/h"
-        if (WeatherService.On(date) is { } wd)
+        // the full day name; a column too narrow for it (the month view on a small window) gets the short one – measured
+        string fullText = num + sep + DayNameFull(date), shortText = num + sep + DayName(date);
+        line1.SizeChanged += (_, e) =>
         {
+            if (!e.WidthChanged) return;
+            double room = e.NewSize.Width - (badge != null ? badge.DesiredSize.Width + badge.Margin.Left : 0) - 2;
+            var want = sep + (TextWidth(nameText, fullText) <= room ? DayNameFull(date) : DayName(date));
+            if (nameRun.Text != want) nameRun.Text = want;
+        };
+        header.Children.Add(line1);
+        // weather (Settings → Pogoda): the second line – "☁ 13° / 4°   ☂ 35%   ≋ 12 km/h" (basic: the icon and temperatures)
+        if (weatherRow && WeatherService.On(date) is { } wd)
+        {
+            bool full = S.Weather.CellDetail != "basic";
             var (symbol, desc) = WeatherService.Describe(wd.Code);
             double fsw = compact ? 9.5 : 10;
-            var w = new TextBlock { FontSize = fsw, Foreground = Res("FgDim"), TextWrapping = TextWrapping.NoWrap, TextTrimming = TextTrimming.CharacterEllipsis, Margin = new Thickness(0, compact ? 0 : 1, 0, 0) };
+            var w = new TextBlock { FontSize = fsw, Foreground = Res("FgDim"), TextWrapping = TextWrapping.NoWrap, TextTrimming = TextTrimming.CharacterEllipsis, Margin = new Thickness(0, compact ? 0 : 1, 0, 0), VerticalAlignment = VerticalAlignment.Center };
             w.Inlines.Add(new Run(symbol + " ") { FontFamily = new FontFamily("Segoe UI Symbol"), Foreground = Res("AccentBrush") });
             w.Inlines.Add(new Run($"{Math.Round(wd.Max):0}°" + (double.IsNaN(wd.Min) ? "" : $"/{Math.Round(wd.Min):0}°")));
-            if (S.Weather.ShowRain && wd.Rain is { } rain) // chance and the expected amount: "☂ 88% · 3,2 mm"
+            if (full && S.Weather.ShowRain && wd.Rain is { } rain) // chance and the expected amount: "☂ 88% · 3,2 mm"
                 w.Inlines.Add(new Run($"  ☂ {rain}%" + (wd.Mm is >= 0.1 and var mm ? " · " + mm.ToString(mm < 10 ? "0.#" : "0", Pl) + "mm" : "")) { Foreground = Res("FgFaint") });
-            if (S.Weather.ShowWind && wd.Wind is { } wind)
+            if (full && S.Weather.ShowWind && wd.Wind is { } wind)
             {
                 w.Inlines.Add(new Run("  "));
                 w.Inlines.Add(new InlineUIContainer(Icons.Wind(Res("FgFaint"), fsw + 1)) { BaselineAlignment = BaselineAlignment.Center });
@@ -233,49 +252,69 @@ public partial class BoardWindow
                 + (wd.Rain is { } r ? "\n" + L.F("szansa opadów {0}%", r) : "")
                 + (wd.Mm is { } mmTip ? "\n" + L.F("opady: {0} mm", mmTip.ToString("0.#", Pl)) : "")
                 + (wd.Wind is { } wi ? "\n" + L.F("wiatr do {0} km/h", Math.Round(wi)) : "") + $"\n{S.Weather.City}";
-            left.Children.Add(w);
+            Grid.SetRow(w, 1);
+            header.Children.Add(w);
         }
-        header.Children.Add(left);
 
-        // right: estimate sum (+ today's progress count)
+        // right: the done count (+ today's progress line) on the first line, the planned hours on the second
         double hours = DayLoad(key, tasks, openOnly: false);
         double meetingHours = events.Where(e => !e.IsHoliday).Sum(e => e.Hours) + Store.Alarms.Sum(a => a.HoursOn(date));
-        var right = new StackPanel { HorizontalAlignment = HorizontalAlignment.Right, VerticalAlignment = VerticalAlignment.Top, Margin = new Thickness(4, 1, 2, 0) };
-        Grid.SetColumn(right, 1);
+        var right1 = new StackPanel { Orientation = Orientation.Horizontal, HorizontalAlignment = HorizontalAlignment.Right, VerticalAlignment = VerticalAlignment.Center, Margin = new Thickness(6, 0, 2, 0) };
+        Grid.SetColumn(right1, 1);
         int total = tasks.Count + archivedDone, done = tasks.Count(t => t.Done) + archivedDone;
         var countKey = S.Layer + "|" + key;
         bool countKnown = _shownDoneCount.TryGetValue(countKey, out var doneBefore);
         _shownDoneCount[countKey] = done;
-        if (total > 0) // the counter always sits in the corner; the hours go below it
+        if (isToday && !compact && ProgressLine(date) is FrameworkElement pl) // "12 w tyg. · 4 dni z rzędu" – quiet, before the count
+        {
+            pl.Margin = new Thickness(0, 0, 10, 0);
+            pl.VerticalAlignment = VerticalAlignment.Center;
+            right1.Children.Add(pl);
+        }
+        if (total > 0)
         {
             var counter = new TextBlock
             {
-                FontSize = 10, FontWeight = FontWeights.Normal, HorizontalAlignment = HorizontalAlignment.Right,
+                FontSize = 10, FontWeight = FontWeights.Normal, VerticalAlignment = VerticalAlignment.Center,
                 Foreground = done == total ? Res("FgDim") : Res("FgFaint"), // plain numbers: the progress bar is the signal
                 ToolTip = L.F("Zrobione {0} z {1}", done, total) + (archivedDone > 0 ? L.F(" (w tym {0} w archiwum)", archivedDone) : ""),
             };
             CountUp(counter, countKnown ? Math.Min(doneBefore, total) : done, done, total); // a change: it counts to the new number
-            right.Children.Add(counter);
+            right1.Children.Add(counter);
         }
         bool overloaded = false;
         if (hours > 0 || meetingHours > 0)
         {
             double left_ = DayLoad(key, tasks, openOnly: true);
-            bool workday = !red; // weekends and public holidays: just the hours, no 8 h limit
-            bool over = workday && hours + meetingHours > DayHours + 0.01;
+            bool workday = !off; // weekends and public holidays: just the hours, no 8 h limit
+            double planned = hours + meetingHours;
+            bool over = workday && planned > DayHours + 0.01;
             overloaded = over;
-            right.Children.Add(new TextBlock
+            var hoursText = new TextBlock
             {
-                // the workday limit: tasks + meetings against 8 h ("6,5 / 8h"), orange when over
-                Text = workday ? $"{(hours + meetingHours).ToString("0.#", Pl)} / {Hours(DayHours)}" : Hours(hours + meetingHours),
-                FontSize = 10, HorizontalAlignment = HorizontalAlignment.Right,
-                Foreground = Res("FgFaint"), // an overloaded day shows in its progress bar (orange), not in the number
-                ToolTip = L.F("Zadania: {0} (zostało {1})", Hours(hours), Hours(left_)) + (meetingHours > 0 ? "\n" + L.F("Spotkania: {0}", Hours(meetingHours)) : "")
-                    + (!workday ? "" : "\n" + (over ? L.F("Ponad dzień pracy o {0}", Hours(hours + meetingHours - DayHours)) : L.F("Wolne: {0}", Hours(DayHours - hours - meetingHours)))),
-            });
+                // the workday limit: tasks + meetings against 8 h ("6,5 / 8h"); over it, the number turns amber (a warning, not an error)
+                Text = workday ? $"{planned.ToString("0.#", Pl)} / {Hours(DayHours)}" : Hours(planned),
+                FontSize = 10, HorizontalAlignment = HorizontalAlignment.Right, VerticalAlignment = VerticalAlignment.Center,
+                Foreground = over ? Tx(OverAmber) : Res("FgFaint"), FontWeight = over ? FontWeights.SemiBold : FontWeights.Normal,
+                ToolTip = (workday ? L.F("Zaplanowane {0} z {1} dnia pracy", Hours(planned), Hours(DayHours))
+                        + "\n" + (over ? L.F("przeładowany o {0}", Hours(planned - DayHours)) : L.F("Wolne: {0}", Hours(DayHours - planned)))
+                        : L.F("Zaplanowane {0} (dzień wolny)", Hours(planned)))
+                    + "\n" + L.F("Zadania: {0} (zostało {1})", Hours(hours), Hours(left_)) + (meetingHours > 0 ? "\n" + L.F("Spotkania: {0}", Hours(meetingHours)) : ""),
+            };
+            if (weatherRow)
+            {
+                hoursText.Margin = new Thickness(6, compact ? 0 : 1, 2, 0);
+                Grid.SetRow(hoursText, 1);
+                Grid.SetColumn(hoursText, 1);
+                header.Children.Add(hoursText);
+            }
+            else
+            {
+                hoursText.Margin = new Thickness(right1.Children.Count > 0 ? 8 : 0, 0, 0, 0);
+                right1.Children.Add(hoursText);
+            }
         }
-        if (isToday && !compact) right.Children.Add(ProgressLine(date)); // "12 w tyg. · 4 dni z rzędu" – its line always reserved
-        header.Children.Add(right);
+        header.Children.Add(right1);
         if (isToday)
         {
             // the header of today (name, date, weather, numbers) on an accent tint, out to the frame; the progress bar under it
@@ -330,7 +369,7 @@ public partial class BoardWindow
         }
 
         // ----- events + tasks -----
-        var panel = new StackPanel();
+        var panel = new FitStack();
         // alarms, own meetings and calendar meetings in time order, then the tasks
         var timed = Store.Alarms.Where(a => a.Occurs(date) || a.ContinuesInto(date)).Select(a => (at: a.Occurs(date) ? a.TimeOfDay : TimeSpan.Zero, el: BuildAlarmRow(a, date, compact)))
             .Concat(events.Where(e => !e.IsHoliday).Select(e => (at: e.AllDay ? TimeSpan.Zero : e.Start.TimeOfDay, el: BuildEventRow(e, key, compact))))
@@ -414,6 +453,7 @@ public partial class BoardWindow
             // an empty today: a friendly word and what can be typed; everything done: a quiet "well done"
             if (justCompleted) Anim.Enter(empty, 0, 4, 320, 500); // after the bar has filled
             panel.Children.Add(empty);
+            panel.Uncounted.Add(empty);
         }
         if (isPast && _addingKey != key) // past days: "+ dodaj zadanie" only on hover (less clutter)
         {
@@ -421,19 +461,37 @@ public partial class BoardWindow
             inner.MouseEnter += (_, _) => addRow.Opacity = 1;
             inner.MouseLeave += (_, _) => addRow.Opacity = 0;
         }
-        panel.Children.Add(addRow);
         _panels[key] = panel;
 
-        var sv = new ScrollViewer
+        // a list longer than its cell starts at the top and ends in a "+21 więcej" line instead of a half-cut row; a click
+        // unfolds the day (then it scrolls, "Zwiń" at its end). Typing a new task into it: it scrolls as well.
+        bool unfolded = _unfoldedDays.Contains(key);
+        if (unfolded || _addingKey == key)
         {
-            VerticalScrollBarVisibility = ScrollBarVisibility.Hidden,
-            HorizontalScrollBarVisibility = ScrollBarVisibility.Disabled,
-            Content = panel,
-        };
-        sv.ScrollChanged += (_, _) => UpdateFade(sv);
-        sv.SizeChanged += (_, _) => UpdateFade(sv);
-        if (_scrollOffsets.TryGetValue(key, out var off)) sv.Loaded += (_, _) => sv.ScrollToVerticalOffset(off);
-        dock.Children.Add(sv);
+            panel.Children.Add(addRow);
+            if (unfolded) panel.Children.Add(FoldLine(key, compact));
+            var sv = new ScrollViewer
+            {
+                VerticalScrollBarVisibility = ScrollBarVisibility.Hidden,
+                HorizontalScrollBarVisibility = ScrollBarVisibility.Disabled,
+                Content = panel,
+            };
+            sv.ScrollChanged += (_, _) => UpdateFade(sv);
+            sv.SizeChanged += (_, _) => UpdateFade(sv);
+            if (_scrollOffsets.TryGetValue(key, out var offset)) sv.Loaded += (_, _) => sv.ScrollToVerticalOffset(offset);
+            dock.Children.Add(sv);
+        }
+        else
+        {
+            // the "more" line sits before the add row: a drop gap in an empty day still opens above "+ dodaj zadanie"
+            var more = MoreLine(key, compact, out var setCount);
+            panel.More = more;
+            panel.SetCount = setCount;
+            panel.Uncounted.Add(addRow);
+            panel.Children.Add(more);
+            panel.Children.Add(addRow);
+            dock.Children.Add(panel);
+        }
 
         inner.DragOver += (_, e) => OnDragOverTarget(panel, e);
         inner.Drop += (_, e) => OnDrop(key, panel, e);
@@ -472,6 +530,39 @@ public partial class BoardWindow
         Anim.HoverBackground(pill, A(green, 0x16), A(green, 0x2C));
         pill.MouseLeftButtonUp += (_, e) => { e.Handled = true; if (!_showDone.Remove(key)) _showDone.Add(key); Rebuild(); };
         return pill;
+    }
+
+    /// <summary>Days whose long list was unfolded ("+21 więcej"): they scroll instead, until folded again.</summary>
+    readonly HashSet<string> _unfoldedDays = new();
+
+    /// <summary>"+21 więcej" – the last line of a day whose list is longer than its cell; a click unfolds the day.</summary>
+    FrameworkElement MoreLine(string key, bool compact, out Action<int> setCount)
+    {
+        var tb = new TextBlock { FontSize = Math.Max(9.5, S.FontSize - (compact ? 2 : 1.5)), FontWeight = FontWeights.SemiBold, Foreground = Res("FgDim"), TextTrimming = TextTrimming.CharacterEllipsis };
+        var pill = new Border
+        {
+            CornerRadius = new CornerRadius(6),
+            Padding = new Thickness(5, compact ? 1 : 2, 4, compact ? 1 : 2),
+            Margin = new Thickness(-4, compact ? 0 : 1, 0, 0),
+            Background = B(Th.Ink(0x10)),
+            Cursor = Cursors.Hand,
+            Child = tb,
+            ToolTip = L.T("Pokaż wszystkie zadania tego dnia"),
+        };
+        Anim.HoverBackground(pill, Th.Ink(0x10), Th.Ink(0x22));
+        pill.MouseLeftButtonDown += (_, e) => e.Handled = true; // not the start of a drag of the day
+        pill.MouseLeftButtonUp += (_, e) => { e.Handled = true; _unfoldedDays.Add(key); Rebuild(); };
+        setCount = n => tb.Text = L.F("+{0} więcej", n);
+        return pill;
+    }
+
+    /// <summary>"▴ Zwiń" at the end of an unfolded day: back to the list that fits the cell.</summary>
+    FrameworkElement FoldLine(string key, bool compact)
+    {
+        var tb = new TextBlock { Text = "▴  " + L.T("Zwiń listę"), FontSize = Math.Max(9, S.FontSize - (compact ? 2.5 : 2)), Foreground = Res("FgFaint"), Cursor = Cursors.Hand, Margin = new Thickness(1, 2, 0, 2) };
+        tb.MouseLeftButtonDown += (_, e) => e.Handled = true;
+        tb.MouseLeftButtonUp += (_, e) => { e.Handled = true; _unfoldedDays.Remove(key); _scrollOffsets.Remove(key); Rebuild(); };
+        return tb;
     }
 
     /// <summary>Read-only meeting from Google Calendar.</summary>
@@ -654,15 +745,8 @@ public partial class BoardWindow
         var clip = new Border { Child = lines, ClipToBounds = true };
         Grid.SetColumn(clip, 1);
         grid.Children.Add(clip);
-        // folded: "↷ 2/3" faint at the end of the line; unfolded: the second line with the categories and subtasks
-        var runLabel = new TextBlock { Text = $"↷ {span.Index}/{span.Total}", FontSize = Math.Max(8.5, fs - 2.5), Foreground = Res("FgFaint"), Margin = new Thickness(6, 1, 0, 0), VerticalAlignment = VerticalAlignment.Top };
-        Grid.SetColumn(runLabel, 2);
-        grid.Children.Add(runLabel);
-        void Layout(bool open)
-        {
-            meta.Visibility = open ? Visibility.Visible : Visibility.Collapsed;
-            runLabel.Visibility = open ? Visibility.Collapsed : Visibility.Visible;
-        }
+        // folded: just the name; unfolded (under the mouse): the second line with "↷ 2/3", the categories and subtasks
+        void Layout(bool open) => meta.Visibility = open ? Visibility.Visible : Visibility.Collapsed;
         Layout(false);
         UnfoldOnHover(row, clip, Layout);
         var where = t.Archived ? L.T("w archiwum") : ParseKey(t.Day!).ToString("dddd d MMM", Pl);
@@ -804,5 +888,77 @@ public partial class BoardWindow
             });
         }
         return item;
+    }
+}
+
+/// <summary>
+/// A day's list that fits its cell: the rows from the top that fit whole, then <see cref="More"/> ("+21 więcej") with the
+/// count of what didn't – never a row cut in half. Without <see cref="More"/> (or in a scroller): a plain stack panel.
+/// </summary>
+sealed class FitStack : StackPanel
+{
+    /// <summary>The "more" line (one of the children); placed right after the last row shown, off-screen when all fit.</summary>
+    public FrameworkElement? More;
+    /// <summary>Writes the count of hidden rows into <see cref="More"/>.</summary>
+    public Action<int>? SetCount;
+    /// <summary>Children that are not rows (the add row, an empty day's words): they don't count as hidden ones.</summary>
+    public readonly HashSet<UIElement> Uncounted = new();
+    int _shown = int.MaxValue;
+    bool _more;
+
+    public FitStack() => ClipToBounds = true;
+
+    /// <summary>How many rows a child holds: the multi-day block counts its lanes and the timed rows above them.</summary>
+    int Weight(UIElement c) =>
+        Uncounted.Contains(c) || c == More ? 0
+        : c is Grid g ? g.Children.OfType<UIElement>().Sum(x => x is StackPanel sp && Grid.GetRow(sp) == 0 ? sp.Children.Count : 1)
+        : 1;
+
+    List<UIElement> Items() => Children.OfType<UIElement>().Where(c => c != More).ToList();
+
+    protected override Size MeasureOverride(Size avail)
+    {
+        if (More == null || double.IsInfinity(avail.Height)) { _shown = int.MaxValue; return base.MeasureOverride(avail); }
+        var inner = new Size(avail.Width, double.PositiveInfinity);
+        var items = Items();
+        double total = 0;
+        foreach (var c in items) { c.Measure(inner); total += c.DesiredSize.Height; }
+        _shown = items.Count;
+        _more = false;
+        if (total > avail.Height + 0.5)
+        {
+            int Fit(double room)
+            {
+                int k = 0;
+                for (double y = 0; k < items.Count && y + items[k].DesiredSize.Height <= room + 0.5; k++) y += items[k].DesiredSize.Height;
+                return k;
+            }
+            // all the rows fit and only the add row (or an empty day's words) doesn't: no "more" line, just what fits whole
+            _shown = Fit(avail.Height);
+            if (items.Skip(_shown).Sum(Weight) > 0)
+            {
+                More.Measure(inner);
+                _shown = Fit(avail.Height - More.DesiredSize.Height);
+                _more = true;
+                SetCount?.Invoke(items.Skip(_shown).Sum(Weight));
+            }
+        }
+        More.Measure(inner);
+        return new Size(avail.Width, Math.Min(total, avail.Height));
+    }
+
+    protected override Size ArrangeOverride(Size size)
+    {
+        if (More == null || _shown == int.MaxValue) return base.ArrangeOverride(size);
+        var items = Items();
+        double y = 0, away = size.Height + 10000; // hidden rows: far below, out of the clip
+        for (int i = 0; i < items.Count; i++)
+        {
+            var h = items[i].DesiredSize.Height;
+            if (i < _shown) { items[i].Arrange(new Rect(0, y, size.Width, h)); y += h; }
+            else items[i].Arrange(new Rect(0, away, size.Width, h));
+        }
+        More.Arrange(_more ? new Rect(0, y, size.Width, More.DesiredSize.Height) : new Rect(0, away, size.Width, More.DesiredSize.Height));
+        return size;
     }
 }

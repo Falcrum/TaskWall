@@ -25,6 +25,14 @@ static partial class L
         ("Nic na dziś", "Nothing for today"),
         ("Wszystko zrobione – dobra robota", "All done – good job"),
         ("Wpisz np. „Raport 2h #art !!” albo przeciągnij zadanie z backlogu.", "Type e.g. “Report 2h #art !!” or drag a task from the backlog."),
+        ("Zaplanowane {0} z {1} dnia pracy", "Planned {0} of a {1} working day"),
+        ("przeładowany o {0}", "overloaded by {0}"),
+        ("Zaplanowane {0} (dzień wolny)", "Planned {0} (day off)"),
+        ("Pokaż wszystkie zadania tego dnia", "Show all of the day's tasks"),
+        ("+{0} więcej", "+{0} more"),
+        ("Zwiń listę", "Fold the list"),
+        ("Tydz. {0}", "Wk {0}"),
+        ("Tydz. {0}–{1}", "Wk {0}–{1}"),
     };
 
     /// <summary>The notes editor.</summary>
