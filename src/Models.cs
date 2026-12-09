@@ -1201,6 +1201,8 @@ public sealed class AppSettings
     public bool WelcomeShown { get; set; }
     /// <summary>The command palette's last used actions (their keys), newest first – first in the empty palette.</summary>
     public List<string>? PaletteRecent { get; set; }
+    /// <summary>Settings window: also show the rarely changed ("advanced") rows (a search shows them anyway).</summary>
+    public bool ShowAdvancedSettings { get; set; }
     /// <summary>The backlog / archive drawer stays open while dragging and clicking elsewhere.</summary>
     public bool DrawerLocked { get; set; }
     /// <summary>Done tasks of a day folded into one line.</summary>

@@ -47,6 +47,12 @@ static class Dev
                 if (down > 0) App.Current.Dispatcher.BeginInvoke(() => sw?.Scroller.ScrollToVerticalOffset(down), DispatcherPriority.ApplicationIdle);
             }, DispatcherPriority.ApplicationIdle);
         }
+        else if (open?.StartsWith("settings-search=") == true)
+        {
+            // settings-search=wzor – the settings window with that text typed into its search field
+            App.Instance.ShowSettings();
+            App.Current.Dispatcher.BeginInvoke(() => App.Current.Windows.OfType<SettingsWindow>().FirstOrDefault()?.SetSearch(open["settings-search=".Length..]), DispatcherPriority.ApplicationIdle);
+        }
         else if (open == "archive") App.Current.Dispatcher.BeginInvoke(() => App.Board?.ShowArchive(), DispatcherPriority.ApplicationIdle);
         else if (open == "private") App.Instance.SwitchLayer("private");
         else if (open == "add") App.Current.Dispatcher.BeginInvoke(() => App.Board?.QuickAdd(), DispatcherPriority.ApplicationIdle);

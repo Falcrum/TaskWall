@@ -25,7 +25,7 @@ static class SharedSettings
         nameof(AppSettings.View), nameof(AppSettings.Monitor), nameof(AppSettings.StartWithWindows), nameof(AppSettings.ShowNextWeek),
         nameof(AppSettings.BoardHidden), nameof(AppSettings.SkippedUpdate), nameof(AppSettings.DrawerLocked), nameof(AppSettings.UiScale),
         nameof(AppSettings.WidthPercent), nameof(AppSettings.VerticalPercent), nameof(AppSettings.WeekHeightPercent), nameof(AppSettings.FontSize),
-        nameof(AppSettings.BacklogWidth), nameof(AppSettings.Calendars), nameof(AppSettings.Accounts),
+        nameof(AppSettings.BacklogWidth), nameof(AppSettings.ShowAdvancedSettings), nameof(AppSettings.Calendars), nameof(AppSettings.Accounts),
         nameof(AppSettings.SharedModified), nameof(AppSettings.SharedHash), nameof(AppSettings.SharedPath), nameof(AppSettings.SharedBaseline), nameof(AppSettings.SharedStamps),
         // view state that changes by itself (zoom, filters, the last weekly summary): never a reason to overwrite another PC's settings
         nameof(AppSettings.Timeline), nameof(AppSettings.LastWeekSummary), nameof(AppSettings.NotesSource), nameof(AppSettings.DayNotesLeft),

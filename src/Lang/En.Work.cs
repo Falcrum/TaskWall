@@ -99,6 +99,12 @@ static partial class L
     /// <summary>Settings search, basic / advanced.</summary>
     static readonly (string Pl, string En)[] WorkSettings =
     {
+        ("Szukaj w ustawieniach…", "Search settings…"),
+        ("Nic nie pasuje", "Nothing matches"),
+        ("Pokaż ustawienia zaawansowane", "Show advanced settings"),
+        ("Rzadko zmieniane ustawienia są ukryte; wyszukiwanie znajduje także je.", "Rarely changed settings are hidden; the search finds them too."),
+        ("Synchronizacja komputerów", "Syncing computers"),
+        ("Stan plików każdego komputera i ręczne scalenie wszystkiego od nowa.", "The state of each computer's file and a manual merge of everything from scratch."),
     };
 
     /// <summary>Sync status indicator and save / sync messages.</summary>
