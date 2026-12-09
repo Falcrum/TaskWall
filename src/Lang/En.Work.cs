@@ -121,6 +121,12 @@ static partial class L
         ("Kliknij, żeby otworzyć Ustawienia → Konta", "Click to open Settings → Accounts"),
         ("Zapisano · zsynchronizowano {0}", "Saved · synced {0}"),
         ("Zsynchronizowano {0}", "Synced {0}"),
+        ("Prawy przycisk: Stan synchronizacji… (Ustawienia → Konta)", "Right-click: Sync status… (Settings → Accounts)"),
+        ("Stan synchronizacji…", "Sync status…"),
+        ("Przypnij panel – zostaje otwarty", "Pin the panel – it stays open"),
+        ("Zamknij panel", "Close panel"),
+        ("{0} z {1} zrobione", "{0} of {1} done"),
+        ("Zrobione {0} z {1} zadań w grupie", "{0} of {1} tasks in the group done"),
     };
 
     /// <summary>The bar and the dock (reliability, diagnostics).</summary>

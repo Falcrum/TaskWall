@@ -40,7 +40,6 @@
                     </Border>
                     <Button x:Name="OverdueButton" Style="{StaticResource BarButton}" Click="Overdue_Click" Margin="8,0,0,0"
                             Visibility="Collapsed" ToolTip="Przenieś niezrobione zadania z minionych dni na dziś"/>
-                    <ContentControl x:Name="SyncHealthHost" VerticalAlignment="Center"/>
                     <TextBlock x:Name="SyncText" VerticalAlignment="Center" Margin="12,0,0,0" FontSize="11" Foreground="{StaticResource FgFaint}"/>
                 </StackPanel>
                 <StackPanel Grid.Column="2" Orientation="Horizontal" HorizontalAlignment="Right" VerticalAlignment="Center">
@@ -73,6 +72,15 @@
                 <TranslateTransform x:Name="DrawerShift"/>
             </Grid.RenderTransform>
             <Border x:Name="DrawerGlass"/>
+            <!-- soft shadow on the edge toward the board (drawer mode only) -->
+            <Border x:Name="DrawerShadow" Width="16" HorizontalAlignment="Left" Margin="-16,0,0,0" IsHitTestVisible="False" Visibility="Collapsed">
+                <Border.Background>
+                    <LinearGradientBrush StartPoint="0,0" EndPoint="1,0">
+                        <GradientStop Color="#00000000" Offset="0"/>
+                        <GradientStop Color="#44000000" Offset="1"/>
+                    </LinearGradientBrush>
+                </Border.Background>
+            </Border>
             <Border x:Name="BacklogSurface" BorderThickness="1,0,0,0" BorderBrush="{StaticResource Line}">
                 <DockPanel Margin="14,10,8,10">
                     <Grid DockPanel.Dock="Top" Height="28" Margin="0,0,4,0">
@@ -91,6 +99,8 @@
                                 </StackPanel>
                             </Button>
                             <Button x:Name="DrawerLockButton" AutomationProperties.Name="Przypnij panel" Style="{StaticResource IconButton}" Click="DrawerLock_Click" Margin="4,0,0,0" FontSize="12"/>
+                            <Button x:Name="DrawerCloseButton" AutomationProperties.Name="Zamknij panel" Style="{StaticResource IconButton}" Click="DrawerClose_Click" Margin="2,0,0,0" FontSize="12"
+                                    Content="&#xE711;" FontFamily="{StaticResource IconFont}" ToolTip="Zamknij panel" Visibility="Collapsed"/>
                         </StackPanel>
                         <Button x:Name="EmptyArchiveButton" HorizontalAlignment="Right" Style="{StaticResource LinkButton}" Click="EmptyArchive_Click"
                                 Content="Opróżnij" FontSize="12" Visibility="Collapsed" ToolTip="Przenieś całe archiwum tej warstwy do kosza"/>

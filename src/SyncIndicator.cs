@@ -1,53 +1,36 @@
 using System;
-using System.Linq;
 using System.Text;
-using System.Windows;
-using System.Windows.Controls;
-using System.Windows.Media;
 using System.Windows.Threading;
 
 namespace TaskWall;
 
 /// <summary>
-/// A small dot in the board's top bar telling whether saving / syncing is healthy: green = synced (every other computer's file
-/// read recently), amber = waiting (a file not read yet, a file held, a fast clock, the folder missing), red = the last
-/// save / sync failed. The tool tip sums up the health record kept by <see cref="BoardStore"/>; a click opens Settings → Konta.
-/// Read-only: it never changes what the store does.
+/// The logic behind the board's sync button (no visual of its own): the health level shown as the button's small dot
+/// (green = synced – every other computer's file read recently, amber = waiting – a file not read yet, a file held, a fast clock,
+/// the folder missing, red = the last save / sync failed), the health lines of its tool tip, and a watcher that raises
+/// <see cref="Saved"/> after a local save so the board can flash "Zapisano · zsynchronizowano". Read-only: it never changes what the store does.
 /// </summary>
-sealed class SyncIndicator : Button
+sealed class SyncIndicator
 {
     public enum Level { Ok, Waiting, Error }
 
-    static readonly Color Green = Color.FromRgb(0x4C, 0xC3, 0x7A), Amber = Color.FromRgb(0xE8, 0xA2, 0x3A), Red = Color.FromRgb(0xF2, 0x6D, 0x6D);
     /// <summary>A file written this long ago and still not read counts as "waiting" (the cloud client may be slow, the next check is soon).</summary>
     static readonly TimeSpan Grace = TimeSpan.FromMinutes(3);
 
-    readonly System.Windows.Shapes.Ellipse _dot = new() { Width = 8, Height = 8, VerticalAlignment = VerticalAlignment.Center, HorizontalAlignment = HorizontalAlignment.Center };
     readonly DispatcherTimer _timer = new() { Interval = TimeSpan.FromSeconds(4) };
 
-    /// <summary>Raised from <see cref="Refresh"/> after a successful local save (throttled).</summary>
+    /// <summary>Raised from <see cref="Check"/> after a successful local save (throttled).</summary>
     public event Action? Saved;
+    /// <summary>Raised on every check so the owner can repaint the button (a file may become "late" with no other event).</summary>
+    public event Action? Tick;
     BoardStore? _seenStore;
     DateTime _seenSaved, _lastFlash = DateTime.MinValue;
 
-    public SyncIndicator()
-    {
-        Style = (Style)Application.Current.Resources["IconButton"];
-        Width = 20; Height = 20; Padding = new Thickness(0);
-        Margin = new Thickness(8, 0, 0, 0);
-        VerticalAlignment = VerticalAlignment.Center;
-        Opacity = 0.9;
-        Content = _dot;
-        Click += (_, _) => App.Instance.ShowSettings("accounts");
-        ToolTipOpening += (_, _) => ToolTip = Tip(App.Store);
-        ToolTip = "";
-        Loaded += (_, _) => { Refresh(); _timer.Start(); };
-        Unloaded += (_, _) => _timer.Stop();
-        _timer.Tick += (_, _) => Refresh();
-    }
+    public void Start() { _timer.Tick += (_, _) => Check(); _timer.Start(); Check(); }
+    public void Stop() => _timer.Stop();
 
-    /// <summary>Repaints the dot from the current account's store.</summary>
-    public void Refresh()
+    /// <summary>Looks at the current account's store for a finished local save.</summary>
+    public void Check()
     {
         var store = App.Store;
         var level = LevelOf(store);
@@ -58,9 +41,7 @@ sealed class SyncIndicator : Button
             _seenSaved = s2;
             if (level == Level.Ok && DateTime.Now - _lastFlash > TimeSpan.FromMinutes(1)) { _lastFlash = DateTime.Now; Saved?.Invoke(); }
         }
-        // the dot's shape differs by state as well, so the colour isn't the only signal
-        _dot.Fill = Ui.Brush(level == Level.Ok ? Green : level == Level.Waiting ? Amber : Red);
-        _dot.Width = _dot.Height = level == Level.Ok ? 7 : 9;
+        Tick?.Invoke();
     }
 
     public static Level LevelOf(BoardStore st)
@@ -79,29 +60,24 @@ sealed class SyncIndicator : Button
 
     static string Time(DateTime? t) => t is { } v ? (v.Date == DateTime.Today ? v.ToString("HH:mm:ss") : v.ToString("ddd d MMM HH:mm", L.Culture)) : "—";
 
-    /// <summary>The summary: state, last save, last merge from each computer, conflicts, problems.</summary>
-    public static string Tip(BoardStore st)
+    /// <summary>The health lines for the button's tool tip: state, last merge from each computer, a fast clock, conflicts.</summary>
+    public static string Health(BoardStore st)
     {
-        var level = LevelOf(st);
-        var sb = new StringBuilder(level switch
+        var sb = new StringBuilder(LevelOf(st) switch
         {
             Level.Ok => L.T("Zapisano i zsynchronizowano"),
             Level.Waiting => L.T("Synchronizacja czeka"),
             _ => L.T("Problem z zapisem / synchronizacją"),
         });
-        sb.Append('\n').Append(L.F("Ostatni zapis: {0}", Time(st.LastSaved)));
         foreach (var d in st.DeviceSyncs)
         {
             sb.Append('\n').Append(L.F("{0}: scalono {1}", d.Computer, Time(d.Merged ?? d.Read)));
             if (d.Merged != null && d.Changes != null) sb.Append(" (").Append(d.Changes).Append(')');
             if (d.Problem != null) sb.Append("  ⚠ ").Append(d.Problem);
         }
-        if (st.Offline != null) sb.Append("\n⚠ ").Append(L.F("Czekam na folder {0}", st.Offline));
         if (st.ClockAhead != null) sb.Append("\n⚠ ").Append(L.T("zegar innego komputera spieszy się"));
         if (st.Conflicts.Count > 0)
             sb.Append('\n').Append(L.F("Konflikty (obie wersje zachowane): {0}, ostatni {1}", st.Conflicts.Count, Time(st.Conflicts[^1].At)));
-        if (st.LastError != null) sb.Append("\n⚠ ").Append(L.F("Ostatni błąd: {0}", st.LastError));
-        sb.Append("\n\n").Append(L.T("Kliknij, żeby otworzyć Ustawienia → Konta"));
         return sb.ToString();
     }
 
