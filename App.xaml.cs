@@ -287,7 +287,7 @@ public partial class App : Application
                 };
                 frame.BeginAnimation(UIElement.OpacityProperty, fade);
             }
-            _tray?.Balloon("TaskWall", L.F("Tablica ukryta. Pokażesz ją z menu ikony w zasobniku albo skrótem {0}.", Settings.Hotkey));
+            _tray?.Balloon("TaskWall", L.F("Tablica ukryta. Pokażesz ją z menu ikony w zasobniku albo skrótem {0}.", ActiveHotkey));
         }
         else
         {
@@ -986,7 +986,30 @@ public partial class App : Application
             _hotkeySource?.AddHook(HotkeyProc);
         }
         Native.UnregisterHotKey(Board.Hwnd, HotkeyId);
-        (uint mods, uint vk)? key = Settings.Hotkey switch
+        var before = ActiveHotkey;
+        ActiveHotkey = Settings.Hotkey;
+        HotkeyTaken = !TryHotkey(Settings.Hotkey);
+        // a shortcut the user never chose (the default) that another program holds: the first free one of the list instead of
+        // a warning. Only for this run – the shortcut is a shared setting, and another computer may have other keys taken.
+        if (HotkeyTaken && !Settings.HotkeyPicked && HotkeyChoices.FirstOrDefault(c => c != Settings.Hotkey && TryHotkey(c)) is { } free)
+        {
+            if (free != before) Log.Error($"hotkey {Settings.Hotkey} is used by another program, {free} used instead");
+            ActiveHotkey = free;
+            HotkeyTaken = false;
+        }
+        else if (HotkeyTaken) Log.Error($"hotkey {Settings.Hotkey} is used by another program");
+    }
+
+    /// <summary>The global shortcuts Settings offers, in the order a free one is looked for.</summary>
+    public static readonly string[] HotkeyChoices = { "Ctrl+Shift+Space", "Ctrl+Alt+D", "Ctrl+Alt+T", "Win+Shift+D" };
+
+    /// <summary>The shortcut that works now: the chosen one, or the free one used in place of a taken default ("" = none).</summary>
+    public string ActiveHotkey { get; private set; } = "";
+
+    /// <summary>Registers that shortcut (false: another program holds it; "" registers nothing and is never taken).</summary>
+    bool TryHotkey(string name)
+    {
+        (uint mods, uint vk)? key = name switch
         {
             "Ctrl+Alt+D" => (Native.MOD_CONTROL | Native.MOD_ALT, 0x44),
             "Ctrl+Shift+Space" => (Native.MOD_CONTROL | Native.MOD_SHIFT, 0x20),
@@ -994,8 +1017,7 @@ public partial class App : Application
             "Win+Shift+D" => (Native.MOD_WIN | Native.MOD_SHIFT, 0x44),
             _ => null,
         };
-        HotkeyTaken = key is { } k && !Native.RegisterHotKey(Board.Hwnd, HotkeyId, k.mods | Native.MOD_NOREPEAT, k.vk);
-        if (HotkeyTaken) Log.Error($"hotkey {Settings.Hotkey} is used by another program");
+        return key is not { } k || Native.RegisterHotKey(Board!.Hwnd, HotkeyId, k.mods | Native.MOD_NOREPEAT, k.vk);
     }
 
     IntPtr HotkeyProc(IntPtr hwnd, int msg, IntPtr wParam, IntPtr lParam, ref bool handled)

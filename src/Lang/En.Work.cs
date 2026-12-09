@@ -123,6 +123,41 @@ static partial class L
         ("Rzadko zmieniane ustawienia są ukryte; wyszukiwanie znajduje także je.", "Rarely changed settings are hidden; the search finds them too."),
         ("Synchronizacja komputerów", "Syncing computers"),
         ("Stan plików każdego komputera i ręczne scalenie wszystkiego od nowa.", "The state of each computer's file and a manual merge of everything from scratch."),
+        // the list of sections, group headers, search results
+        ("Sekcje ustawień", "Settings sections"),
+        ("wybrana", "selected"),
+        ("Pokaż w sekcji", "Show in section"),
+        ("Nazwa konta i folder, w którym są jego dane.", "The account's name and the folder its data is in."),
+        ("Na którym ekranie leży tablica.", "Which screen the board is on."),
+        ("Wielkość tablicy i jej miejsce na ekranie.", "The board's size and its place on the screen."),
+        ("Co dzieje się z zadaniami, gdy mijają dni.", "What happens to tasks as the days go by."),
+        ("Oś godzin i notatnik widoku Dzień.", "The hour line and the notebook of the Day view."),
+        ("Zadania bez daty i zakończone.", "Tasks without a date, and finished ones."),
+        ("Motyw, kolor i charakter całego programu.", "The theme, colour and feel of the whole app."),
+        ("Co widać pod szkłem tablicy.", "What shows under the board's glass."),
+        ("Wygląd zadań i górnego paska tablicy.", "How tasks and the board's top bar look."),
+        ("Pasek przez cały ekran zamiast paska zadań Windows.", "A full-width bar in place of the Windows taskbar."),
+        ("Co pasek pokazuje obok godziny.", "What the bar shows next to the time."),
+        ("Język, autostart i skrót do tablicy.", "Language, start with Windows and the board's shortcut."),
+        ("Dźwięki i przypomnienia o zadaniach z godziną.", "Sounds and reminders for tasks with a time."),
+        ("Wersja, instalacja i aktualizacje.", "Version, installation and updates."),
+        ("Wszystko w jednym pliku – na inny komputer albo na wszelki wypadek.", "Everything in one file – for another computer, or just in case."),
+        // weather in the day headers
+        ("Prognoza pogody", "Weather forecast"),
+        ("16 dni z Open-Meteo, bez konta – w nagłówkach dni i na pasku.", "16 days from Open-Meteo, no account – in the day headers and on the bar."),
+        ("Podstawowa: symbol i temperatura maks. / min. Pełna: także opady i wiatr.", "Basic: the symbol and the max / min temperature. Full: rain and wind too."),
+        ("Wyłączona", "Off"),
+        ("Podstawowa", "Basic"),
+        ("Pełna", "Full"),
+        // Notion import (moved from the footer)
+        ("Import z pliku Notion", "Import from a Notion file"),
+        ("Jednorazowo, bez tokenu: zadania z eksportu Notion (CSV albo ZIP).", "Once, without a token: tasks from a Notion export (CSV or ZIP)."),
+        ("Plik eksportu", "Export file"),
+        // start view
+        ("Co tablica pokazuje i od czego zaczyna.", "What the board shows and what it starts with."),
+        ("Widok przy starcie", "View at start-up"),
+        ("Widok, od którego tablica zaczyna po uruchomieniu programu.", "The view the board opens on when the app starts."),
+        ("Ostatnio używany", "Last used"), // the views' names are in Common
     };
 
     /// <summary>Sync status indicator and save / sync messages.</summary>

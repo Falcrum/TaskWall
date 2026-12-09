@@ -35,7 +35,7 @@ public partial class BoardWindow
     (string Title, string Text, Func<FrameworkElement?> Target)[] WelcomeSteps() => new (string, string, Func<FrameworkElement?>)[]
     {
         (L.T("Witaj w TaskWall"),
-            (S.Hotkey.Length > 0 ? L.F("To tablica zadań na pulpicie: dni obok siebie, a w każdym zadania na ten dzień. Leży pod oknami – pokażesz ją skrótem {0} albo ikoną w zasobniku.", S.Hotkey)
+            (App.Instance.ActiveHotkey.Length > 0 ? L.F("To tablica zadań na pulpicie: dni obok siebie, a w każdym zadania na ten dzień. Leży pod oknami – pokażesz ją skrótem {0} albo ikoną w zasobniku.", App.Instance.ActiveHotkey)
                 : L.T("To tablica zadań na pulpicie: dni obok siebie, a w każdym zadania na ten dzień. Leży pod oknami – pokażesz ją ikoną w zasobniku."))
             + " " + L.T("Zadania bez daty czekają w backlogu (B)."),
             () => null),

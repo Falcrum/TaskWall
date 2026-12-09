@@ -27,8 +27,10 @@ public partial class BoardWindow : GlassWindow
     static readonly Color MeetingColor = Color.FromRgb(0x8C, 0x9B, 0xFF);
     static readonly string[] TagPalette = { "#6EA0FF", "#F07AAE", "#F2A65A", "#5CCB92", "#4CC3D4", "#A08BFF", "#EE6E6E", "#D4C25E" };
 
-    ViewMode _view = ParseView(App.Settings.View);
-    ViewMode _lastWeekView = App.Settings.View switch { "week1" => ViewMode.Week1, "day" => ViewMode.Day, _ => ViewMode.Week2 };
+    ViewMode _view = ParseView(StartView);
+    ViewMode _lastWeekView = StartView switch { "week1" => ViewMode.Week1, "day" => ViewMode.Day, _ => ViewMode.Week2 };
+    /// <summary>The view the board starts on: the one chosen in Settings → Tablica, or the one used last.</summary>
+    static string StartView => App.Settings.StartView is "week1" or "week2" or "month" or "day" ? App.Settings.StartView : App.Settings.View;
     bool IsWeekView => _view is ViewMode.Day or ViewMode.Week1 or ViewMode.Week2;
     DateTime _dayDate = DateTime.Today; // the day of the DZIEŃ view
     readonly Dictionary<string, double> _progress = new(); // last shown progress per day (animate only real changes)

@@ -11,65 +11,87 @@ using System.Windows.Threading;
 namespace TaskWall;
 
 /// <summary>
-/// Settings as an accordion (one section open at a time, no long scrolling).
+/// Settings: the sections in a list on the left, one section at a time on the right. A section is a few groups – cards that are
+/// always open, each under a header of its own (its name, a short line on what it is for), so a group never looks like a row.
+/// The search looks through every section and shows the matches under the name of their section.
 /// "Konta" holds everything that belongs to an account: name, data folder, Google calendars, categories.
 /// </summary>
 public sealed class SettingsWindow : DarkWindow
 {
     static AppSettings S => App.Settings;
-    readonly StackPanel _sections = new() { Margin = new Thickness(20, 16, 20, 20) };
+    /// <summary>The pages of the sections: the chosen one, or (searching) every one with a match.</summary>
+    readonly StackPanel _pages = new() { Margin = new Thickness(28, 20, 28, 24) };
+    readonly StackPanel _nav = new() { Margin = new Thickness(10, 2, 10, 8) };
     /// <summary>The bottom strip with "Gotowe", a fine line above it.</summary>
     readonly Border _footerBar = new() { BorderThickness = new Thickness(0, 1, 0, 0), BorderBrush = new SolidColorBrush(Th.Ink(0x10)) };
-    /// <summary>The scrolling sections (dev screenshots scroll it).</summary>
+    /// <summary>The scrolling page on the right (dev screenshots scroll it).</summary>
     public ScrollViewer Scroller { get; }
-    readonly List<(Border header, Border body, TextBlock chevron)> _accordion = new();
-    readonly List<Action> _openers = new();
-    readonly Dictionary<string, int> _sectionIndex = new();
+
+    /// <summary>One section: its item in the list on the left and its page on the right (built when first needed).</summary>
+    sealed class Section
+    {
+        public string Key = "";
+        public Func<FrameworkElement> Build = null!;
+        public StackPanel Page = null!;
+        public Border Body = null!, Nav = null!, Mark = null!;
+        public TextBlock Name = null!, Glyph = null!, Count = null!;
+        public bool Built;
+        /// <summary>Rows matching the search at the last <see cref="Sync"/>.</summary>
+        public int Matches;
+    }
+
+    readonly List<Section> _list = new();
+    int _current;
     /// <summary>Opens a section by its position (dev screenshots).</summary>
-    public void OpenSection(int index) { if (index >= 0 && index < _openers.Count) _openers[index](); }
+    public void OpenSection(int index) { if (index >= 0 && index < _list.Count) ShowSection(index); }
     /// <summary>Opens a section by its key ("bar", "weather", "connections" …).</summary>
-    public void OpenSection(string key) { if (_sectionIndex.TryGetValue(key, out var i)) _openers[i](); }
+    public void OpenSection(string key) { int i = _list.FindIndex(s => s.Key == key); if (i >= 0) ShowSection(i); }
     readonly DispatcherTimer _statusTimer = new() { Interval = TimeSpan.FromSeconds(2) };
     string _account = App.Settings.Layer;
     readonly Border _accountBody = new();
     TextBlock? _syncStatus, _calStatus;
+    Border? _todo;
 
     public SettingsWindow()
     {
         Title = L.T("TaskWall – ustawienia");
-        Width = 640;
-        Height = 780;
-        MinWidth = 520;
-        // many options: the whole height of the work area (from the bar to the top) and half the screen's width, in the middle
-        var (px, py, pw, ph, scale) = TallRect();
+        MinWidth = 760;
+        MinHeight = 480;
+        // about 1060 × 780, in the middle of the board's screen (smaller on a small one)
+        var (px, py, pw, ph, scale) = PlaceRect();
         WindowStartupLocation = WindowStartupLocation.Manual;
         Left = px / scale; Top = py / scale; Width = pw / scale; Height = ph / scale;
-        SourceInitialized += (_, _) => PlaceTall();
+        SourceInitialized += (_, _) => Place();
         ResizeMode = ResizeMode.CanResize;
-        // the sections scroll; "Gotowe" stays at the window's bottom edge (the window is as tall as the screen)
-        Scroller = new ScrollViewer { Content = _sections, VerticalScrollBarVisibility = ScrollBarVisibility.Auto, HorizontalScrollBarVisibility = ScrollBarVisibility.Disabled };
+        // the page scrolls; the list of sections and "Gotowe" stay
+        Scroller = new ScrollViewer { Content = _pages, VerticalScrollBarVisibility = ScrollBarVisibility.Auto, HorizontalScrollBarVisibility = ScrollBarVisibility.Disabled };
+        var main = new Grid();
+        main.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(244) });
+        main.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+        main.Children.Add(BuildSide());
+        Grid.SetColumn(Scroller, 1);
+        main.Children.Add(Scroller);
         var root = new DockPanel();
         DockPanel.SetDock(_footerBar, Dock.Bottom);
         root.Children.Add(_footerBar);
-        root.Children.Add(BuildSearchBar());
-        root.Children.Add(Scroller);
+        root.Children.Add(main);
         Content = root;
-        _noMatch = Label(L.T("Nic nie pasuje"), 13, "FgFaint");
+        _noMatch = Label(L.T("Nic nie pasuje"), (double)Application.Current.Resources["TextM"], "FgFaint");
         _noMatch.HorizontalAlignment = HorizontalAlignment.Center;
-        _noMatch.Margin = new Thickness(0, 24, 0, 0);
+        _noMatch.Margin = new Thickness(0, 40, 0, 0);
         _noMatch.Visibility = Visibility.Collapsed;
         Loaded += (_, _) => _search.Focus();
 
-        // what a fresh install still needs, at the top (each one is also marked "UZUPEŁNIJ" in its section)
+        // what a fresh install still needs, above the page (each one is also marked "UZUPEŁNIJ" in its section)
         var todo = new List<(string What, string Section)>();
         foreach (var a in S.Accounts.Where(a => a.NotionSources.Any(l => l.Database.Length > 0) && a.Notion.TokenProtected == null))
             todo.Add((L.F("token Notion konta „{0}”", a.Name), "connections"));
         if (S.Weather.Enabled && !S.Weather.Ready) todo.Add((L.T("miasto do prognozy pogody"), "weather"));
         if (todo.Count > 0)
         {
-            var box = new Border
+            _todo = new Border
             {
-                CornerRadius = new CornerRadius(8), Padding = new Thickness(12, 8, 12, 8), Margin = new Thickness(0, 0, 0, 10),
+                CornerRadius = new CornerRadius(8), Padding = new Thickness(12, 8, 12, 8), Margin = new Thickness(0, 0, 0, 16),
                 Background = new SolidColorBrush(Color.FromArgb(0x22, 0xE8, 0xA2, 0x3A)), BorderBrush = new SolidColorBrush(Color.FromArgb(0x90, 0xE8, 0xA2, 0x3A)), BorderThickness = new Thickness(1),
             };
             var list = new StackPanel();
@@ -81,26 +103,29 @@ public sealed class SettingsWindow : DarkWindow
                 go.HorizontalAlignment = HorizontalAlignment.Left;
                 list.Children.Add(go);
             }
-            box.Child = list;
-            _sections.Children.Add(box);
+            _todo.Child = list;
+            _pages.Children.Add(_todo);
         }
 
         // from what is changed most to what is set once
-        AddSection("general", L.T("Ogólne"), L.T("język, autostart, skrót klawiszowy, alarmy i przypomnienia"), BuildGeneral);
-        AddSection("look", L.T("Wygląd"), L.T("motyw, kolor akcentu, tło i wzór, wygląd zadań"), BuildLook);
-        AddSection("board", L.T("Tablica"), L.T("weekendy, przenoszenie zadań, godziny pracy, backlog"), BuildBoard);
-        AddSection("screen", L.T("Ekran i rozmiar"), L.T("monitor, drugi ekran, skala, szerokość i wysokość tablicy"), BuildScreen);
-        AddSection("bar", L.T("Pasek i dock"), L.T("pasek nad tablicą albo pasek z dockiem zamiast paska zadań Windows"), BuildBar);
-        AddSection("weather", L.T("Pogoda"), L.T("prognoza w nagłówkach dni, lokalizacja"), BuildWeather);
-        AddSection("accounts", L.T("Konta"), L.T("Praca i Prywatne: folder, kalendarze Google, kategorie, oznaczenia dni"), BuildAccounts);
-        AddSection("connections", L.T("Połączenia"), L.T("Notion: automatyczne wczytywanie zadań z bazy"), BuildConnections);
-        AddSection("info", L.T("Info"), L.T("wersja, aktualizacje, kopia zapasowa"), BuildInstall);
-        _sections.Children.Add(_noMatch);
+        AddSection("general", L.T("Ogólne"), L.T("język, autostart, skrót klawiszowy, alarmy i przypomnienia"), "", BuildGeneral);
+        AddSection("look", L.T("Wygląd"), L.T("motyw, kolor akcentu, tło i wzór, wygląd zadań"), "", BuildLook);
+        AddSection("board", L.T("Tablica"), L.T("weekendy, przenoszenie zadań, godziny pracy, backlog"), "", BuildBoard);
+        AddSection("screen", L.T("Ekran i rozmiar"), L.T("monitor, drugi ekran, skala, szerokość i wysokość tablicy"), "", BuildScreen);
+        AddSection("bar", L.T("Pasek i dock"), L.T("pasek nad tablicą albo pasek z dockiem zamiast paska zadań Windows"), "", BuildBar);
+        AddSection("weather", L.T("Pogoda"), L.T("prognoza w nagłówkach dni, lokalizacja"), "", BuildWeather);
+        AddSection("accounts", L.T("Konta"), L.T("Praca i Prywatne: folder, kalendarze Google, kategorie, oznaczenia dni"), "", BuildAccounts);
+        AddSection("connections", L.T("Połączenia"), L.T("Notion: automatyczne wczytywanie zadań z bazy"), "", BuildConnections);
+        AddSection("info", L.T("Info"), L.T("wersja, aktualizacje, kopia zapasowa"), "", BuildInstall);
+        _pages.Children.Add(_noMatch);
 
         var footer = new StackPanel { Orientation = Orientation.Horizontal, HorizontalAlignment = HorizontalAlignment.Right, Margin = new Thickness(20, 12, 20, 14) };
-        footer.Children.Add(Btn(L.T("Importuj z Notion…"), "SecondaryButton", (_, _) => App.Instance.ImportNotion()));
         footer.Children.Add(Btn(L.T("Gotowe"), "PrimaryButton", (_, _) => Close()));
         _footerBar.Child = footer;
+
+        ShowSection(0, animate: false);
+        // the other sections are built once the window shows (a section whose every group is advanced leaves the list)
+        Dispatcher.BeginInvoke(() => { foreach (var s in _list) Ensure(s); Sync(); }, DispatcherPriority.Background);
 
         _statusTimer.Tick += (_, _) => UpdateStatus();
         _statusTimer.Start();
@@ -110,14 +135,22 @@ public sealed class SettingsWindow : DarkWindow
         {
             if (e.Key == Key.Escape)
             {
-                if (_search.Text.Length > 0) { _search.Clear(); e.Handled = true; } // first Esc: the search, the previous state returns
+                if (_search.Text.Length > 0) { _search.Clear(); e.Handled = true; } // first Esc: the search, the section returns
                 else Close();
             }
             else if (e.Key == Key.F && Keyboard.Modifiers == ModifierKeys.Control) { _search.Focus(); _search.SelectAll(); e.Handled = true; }
+            // Ctrl+PageUp / PageDown: the section above / below in the list
+            else if (e.Key is Key.PageUp or Key.PageDown && Keyboard.Modifiers == ModifierKeys.Control && !Searching)
+            {
+                int step = e.Key == Key.PageDown ? 1 : -1;
+                for (int i = _current + step; i >= 0 && i < _list.Count; i += step)
+                    if (_list[i].Nav.Visibility == Visibility.Visible) { ShowSection(i); _list[i].Nav.Focus(); break; }
+                e.Handled = true;
+            }
         };
     }
 
-    // ---------- search and basic / advanced ----------
+    // ---------- the list of sections, search and basic / advanced ----------
 
     readonly TextBox _search = new() { Style = (Style)Application.Current.Resources["FieldBox"], Padding = new Thickness(18, 5, 6, 5), FontSize = 12.5 };
     TextBlock _noMatch = null!;
@@ -136,15 +169,16 @@ public sealed class SettingsWindow : DarkWindow
         "Nieuruchomione programy w skali szarości", "Win+1…9 przełącza programy docka", "Otwieraj stos najechaniem",
         "Otwieraj linki Notion w aplikacji Notion", "Przypomnienie o zadaniach z godziną",
         "Filtry i sortowanie widoku z linku", "Limit zadań", "Zakończone w Notion oznaczaj jako zrobione",
+        // set once and left alone, too
+        "Poświata", "Przyciemnienie", "Wzór", "Podpisy przy ikonach górnego paska", "Znacznik stanu zadania", "Przycisk widoku roku (365 dni)",
+        "Notatnik po lewej, oś godzin po prawej", "Szerokość", "Drugi ekran", "Wysokość", "Powiększanie ikon", "Liczniki powiadomień",
+        "Zegar 24-godzinny", "Wszystkie konta w jednym pliku ZIP", "Aktualizacje",
     }.Select(L.T).ToHashSet();
     bool IsAdvanced(FrameworkElement row) => _advanced.Contains(row) || row.Tag is string label && AdvancedLabels.Contains(label);
     /// <summary>The frames hidden by the search or the advanced switch (shown again by the next <see cref="Sync"/>).</summary>
     readonly List<Border> _filtered = new();
     readonly Dictionary<TextBlock, string> _orig = new();
     readonly HashSet<TextBlock> _marked = new();
-    readonly List<Border> _cards = new();
-    readonly List<Action> _ensure = new();
-    List<bool>? _savedOpen;
 
     /// <summary>Marks a row as advanced (a rarely changed option).</summary>
     T Adv<T>(T row) where T : FrameworkElement
@@ -153,12 +187,11 @@ public sealed class SettingsWindow : DarkWindow
         return row;
     }
 
-    FrameworkElement BuildSearchBar()
+    /// <summary>The left column: the search, the sections, the advanced switch at the bottom.</summary>
+    FrameworkElement BuildSide()
     {
-        var bar = new Grid { Margin = new Thickness(20, 12, 20, 4) };
-        bar.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
-        bar.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
-        var box = new Grid();
+        var side = new DockPanel();
+        var box = new Grid { Margin = new Thickness(12, 14, 12, 10) };
         box.Children.Add(_search);
         box.Children.Add(new TextBlock { Text = "", FontFamily = Ui.Font("IconFont"), FontSize = 12, Foreground = Ui.Res("FgFaint"), Margin = new Thickness(10, 0, 0, 0), VerticalAlignment = VerticalAlignment.Center, IsHitTestVisible = false });
         var hint = Label(L.T("Szukaj w ustawieniach…"), 12.5, "FgFaint");
@@ -168,17 +201,28 @@ public sealed class SettingsWindow : DarkWindow
         box.Children.Add(hint);
         System.Windows.Automation.AutomationProperties.SetName(_search, L.T("Szukaj w ustawieniach…"));
         _search.TextChanged += (_, _) => { hint.Visibility = _search.Text.Length == 0 ? Visibility.Visible : Visibility.Collapsed; ApplySearch(); };
-        bar.Children.Add(box);
-        var adv = new StackPanel { Orientation = Orientation.Horizontal, Margin = new Thickness(18, 0, 0, 0), VerticalAlignment = VerticalAlignment.Center, ToolTip = L.T("Rzadko zmieniane ustawienia są ukryte; wyszukiwanie znajduje także je.") };
-        var name = Label(L.T("Pokaż ustawienia zaawansowane"), 11.5, "FgDim");
+        DockPanel.SetDock(box, Dock.Top);
+        side.Children.Add(box);
+
+        var adv = new Grid { Margin = new Thickness(16, 10, 14, 14), ToolTip = L.T("Rzadko zmieniane ustawienia są ukryte; wyszukiwanie znajduje także je.") };
+        adv.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+        adv.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+        var name = Label(L.T("Pokaż ustawienia zaawansowane"), (double)Application.Current.Resources["TextS"], "FgDim");
+        name.TextWrapping = TextWrapping.Wrap;
         name.VerticalAlignment = VerticalAlignment.Center;
-        name.Margin = new Thickness(0, 0, 8, 0);
+        name.Margin = new Thickness(0, 0, 10, 0);
         adv.Children.Add(name);
-        adv.Children.Add(SwitchControl(L.T("Pokaż ustawienia zaawansowane"), S.ShowAdvancedSettings, v => S.ShowAdvancedSettings = v));
-        Grid.SetColumn(adv, 1);
-        bar.Children.Add(adv);
-        DockPanel.SetDock(bar, Dock.Top);
-        return bar;
+        var sw = SwitchControl(L.T("Pokaż ustawienia zaawansowane"), S.ShowAdvancedSettings, v => S.ShowAdvancedSettings = v);
+        Grid.SetColumn(sw, 1);
+        adv.Children.Add(sw);
+        var advBar = new Border { Child = adv, BorderThickness = new Thickness(0, 1, 0, 0), BorderBrush = new SolidColorBrush(Th.Ink(0x10)) };
+        DockPanel.SetDock(advBar, Dock.Bottom);
+        side.Children.Add(advBar);
+
+        side.Children.Add(new ScrollViewer { Content = _nav, VerticalScrollBarVisibility = ScrollBarVisibility.Auto, HorizontalScrollBarVisibility = ScrollBarVisibility.Disabled });
+        System.Windows.Automation.AutomationProperties.SetName(_nav, L.T("Sekcje ustawień"));
+        // a quieter column than the page, a fine line between them
+        return new Border { Child = side, Background = new SolidColorBrush(Th.Ink(0x05)), BorderThickness = new Thickness(0, 0, 1, 0), BorderBrush = new SolidColorBrush(Th.Ink(0x10)) };
     }
 
     /// <summary>Lower case without Polish marks, letter for letter (so a match's position is the same in the original text).</summary>
@@ -195,48 +239,13 @@ public sealed class SettingsWindow : DarkWindow
         return sb.ToString();
     }
 
-    /// <summary>The search text changed: every section is built (so its rows can be searched), the matching ones open, the rest go; empty: the earlier state returns.</summary>
+    /// <summary>The search text changed: every section is built (so its rows can be searched), the matches show under their sections; empty: the section chosen before returns.</summary>
     void ApplySearch()
     {
-        bool was = Searching;
         _words = Fold(_search.Text).Split(' ', StringSplitOptions.RemoveEmptyEntries);
-        if (Searching && !was)
-        {
-            _savedOpen = _accordion.Select(a => a.body.Visibility == Visibility.Visible).ToList();
-            foreach (var ensure in _ensure) ensure();
-        }
+        if (Searching) foreach (var s in _list) Ensure(s);
         Sync();
-        bool any = false;
-        for (int i = 0; i < _accordion.Count; i++)
-        {
-            bool open;
-            if (Searching)
-            {
-                var body = _accordion[i].body;
-                open = _groups.Any(g => g.Matches > 0 && IsInside(g.Outer, body));
-                any |= open;
-                _cards[i].Visibility = open ? Visibility.Visible : Visibility.Collapsed;
-            }
-            else
-            {
-                _cards[i].Visibility = Visibility.Visible;
-                if (_savedOpen == null || i >= _savedOpen.Count) continue;
-                open = _savedOpen[i];
-            }
-            PaintSection(i, open);
-        }
-        if (!Searching) _savedOpen = null;
-        _noMatch.Visibility = Searching && !any ? Visibility.Visible : Visibility.Collapsed;
         Scroller.ScrollToTop();
-    }
-
-    void PaintSection(int i, bool open)
-    {
-        var (h, b, c) = _accordion[i];
-        b.Visibility = open ? Visibility.Visible : Visibility.Collapsed;
-        c.Text = open ? "" : "";
-        if (h.Child is DockPanel dp && dp.Children[1] is StackPanel sp && sp.Children[0] is TextBlock tb)
-            tb.Foreground = open ? Ui.Res("AccentBrush") : Ui.Res("Fg");
     }
 
     /// <summary>The name (first line) and the hint (the rest) of a row's left side; null for a row without a name.</summary>
@@ -300,21 +309,23 @@ public sealed class SettingsWindow : DarkWindow
         tb.Text = _orig[tb];
     }
 
-    /// <summary>The work area of the board's screen (the bar's strip left out), half its width, centred – in physical pixels.</summary>
-    (int X, int Y, int W, int H, double Scale) TallRect()
+    /// <summary>About 1060 × 780 DIP in the middle of the board's work area (at most its size less a margin) – in physical pixels.</summary>
+    (int X, int Y, int W, int H, double Scale) PlaceRect()
     {
         var mon = Monitors.Pick(S.Monitor);
         var wa = mon.Work;
-        int w = Math.Min(wa.Width, Math.Max((int)Math.Round(MinWidth * mon.Scale), wa.Width / 2));
-        return (wa.X + (wa.Width - w) / 2, wa.Y, w, wa.Height, mon.Scale);
+        int margin = (int)Math.Round(24 * mon.Scale);
+        int w = Math.Max(Math.Min((int)Math.Round(1060 * mon.Scale), wa.Width - 2 * margin), Math.Min(wa.Width, (int)Math.Round(MinWidth * mon.Scale)));
+        int h = Math.Max(Math.Min((int)Math.Round(780 * mon.Scale), wa.Height - 2 * margin), Math.Min(wa.Height, (int)Math.Round(MinHeight * mon.Scale)));
+        return (wa.X + (wa.Width - w) / 2, wa.Y + (wa.Height - h) / 2, w, h, mon.Scale);
     }
 
     /// <summary>Pins that rectangle once the window exists (onto the screen first – a change of DPI rescales the window –, then the size).</summary>
-    void PlaceTall()
+    void Place()
     {
         try
         {
-            var (x, y, w, hgt, _) = TallRect();
+            var (x, y, w, hgt, _) = PlaceRect();
             var h = new System.Windows.Interop.WindowInteropHelper(this).Handle;
             Native.SetWindowPos(h, IntPtr.Zero, x, y, 0, 0, Native.SWP_NOZORDER | Native.SWP_NOACTIVATE | Native.SWP_NOSIZE);
             Native.SetWindowPos(h, IntPtr.Zero, x, y, w, hgt, Native.SWP_NOZORDER | Native.SWP_NOACTIVATE);
@@ -322,60 +333,151 @@ public sealed class SettingsWindow : DarkWindow
         catch (Exception ex) { Log.Error("settings place", ex); }
     }
 
-    // ---------- accordion ----------
+    // ---------- sections ----------
 
-    void AddSection(string key, string title, string subtitle, Func<FrameworkElement> build, bool open = false)
+    void AddSection(string key, string title, string subtitle, string glyph, Func<FrameworkElement> build)
     {
-        _sectionIndex[key] = _openers.Count;
-        // one card per section (like the day cells of the board): header, and the body inside the same card when open
-        var chevron = new TextBlock { Text = "", FontFamily = Ui.Font("IconFont"), FontSize = 11, Foreground = Ui.Res("FgDim"), VerticalAlignment = VerticalAlignment.Center };
-        var head = new DockPanel();
-        DockPanel.SetDock(chevron, Dock.Right);
-        head.Children.Add(chevron);
-        var titles = new StackPanel();
-        var name = Label(title.ToUpper(BoardWindow.Pl), 12, "Fg", FontWeights.Bold);
-        titles.Children.Add(name);
-        titles.Children.Add(Label(subtitle, 11.5, "FgFaint"));
-        head.Children.Add(titles);
-        var header = new Border { Child = head, Padding = new Thickness(14, 10, 14, 10), CornerRadius = new CornerRadius(10), Cursor = Cursors.Hand };
-        Anim.HoverBackground(header, Colors.Transparent, Th.Ink(0x0E));
-        var body = new Border { Padding = new Thickness(14, 2, 14, 14), Visibility = Visibility.Collapsed };
-        var card = new Border
+        var s = new Section { Key = key, Build = build };
+        // the page: the section's name big, what it holds under it, then its groups
+        s.Page = new StackPanel { Visibility = Visibility.Collapsed };
+        var head = new StackPanel { Margin = new Thickness(2, 0, 0, 16) };
+        head.Children.Add(Label(title, (double)Application.Current.Resources["TextXL"], "Fg", FontWeights.SemiBold));
+        var sub = Label(subtitle, (double)Application.Current.Resources["TextS"], "FgDim");
+        sub.TextWrapping = TextWrapping.Wrap;
+        sub.Margin = new Thickness(0, 2, 0, 0);
+        head.Children.Add(sub);
+        s.Page.Children.Add(head);
+        s.Body = new Border();
+        s.Page.Children.Add(s.Body);
+        _pages.Children.Add(s.Page);
+
+        // the item on the left: an icon, the name, (searching) the number of matches; the chosen one in the accent
+        s.Glyph = new TextBlock { Text = glyph, FontFamily = Ui.Font("IconFont"), FontSize = 15, Width = 26, VerticalAlignment = VerticalAlignment.Center, Foreground = Ui.Res("FgDim") };
+        s.Name = Label(title, (double)Application.Current.Resources["TextM"], "Fg");
+        s.Name.VerticalAlignment = VerticalAlignment.Center;
+        s.Name.TextTrimming = TextTrimming.CharacterEllipsis;
+        s.Count = Label("", (double)Application.Current.Resources["TextXS"], "FgDim");
+        s.Count.VerticalAlignment = VerticalAlignment.Center;
+        var row = new DockPanel();
+        DockPanel.SetDock(s.Glyph, Dock.Left);
+        DockPanel.SetDock(s.Count, Dock.Right);
+        row.Children.Add(s.Glyph);
+        row.Children.Add(s.Count);
+        row.Children.Add(s.Name);
+        var hover = new Border { Child = row, Padding = new Thickness(10, 8, 10, 8), CornerRadius = new CornerRadius(Th.Corner(7)) };
+        Anim.HoverBackground(hover, Colors.Transparent, Th.Ink(0x0C));
+        s.Mark = new Border { Width = 3, Height = 16, CornerRadius = new CornerRadius(1.5), Background = Ui.Res("AccentBrush"), HorizontalAlignment = HorizontalAlignment.Left, VerticalAlignment = VerticalAlignment.Center, Visibility = Visibility.Hidden };
+        var item = new Grid();
+        item.Children.Add(hover);
+        item.Children.Add(s.Mark);
+        s.Nav = new Border { Child = item, CornerRadius = new CornerRadius(Th.Corner(7)), Margin = new Thickness(0, 1, 0, 1), Cursor = Cursors.Hand, Focusable = true, FocusVisualStyle = null };
+        System.Windows.Automation.AutomationProperties.SetName(s.Nav, title);
+        int index = _list.Count;
+        s.Nav.MouseLeftButtonUp += (_, _) => ShowSection(index);
+        s.Nav.KeyDown += (_, e) =>
         {
-            CornerRadius = new CornerRadius(10), Margin = new Thickness(0, 0, 0, 8), BorderThickness = new Thickness(1),
-            Background = new SolidColorBrush(Th.Ink(0x09)), BorderBrush = new SolidColorBrush(Th.Ink(0x12)),
-            Child = new StackPanel { Children = { header, body } },
-        };
-        bool built = false;
-        void Ensure()
-        {
-            if (!built) { BeginScope(key); body.Child = build(); built = true; }
-        }
-        _ensure.Add(Ensure);
-        _cards.Add(card);
-        void Open()
-        {
-            Ensure();
-            Sync(); // a setting changed in another section can show or hide rows here
-            foreach (var (h, b, c) in _accordion)
+            if (e.Key is Key.Enter or Key.Space) { ShowSection(index); e.Handled = true; }
+            else if (e.Key is Key.Down or Key.Up)
             {
-                bool me = ReferenceEquals(b, body);
-                b.Visibility = me ? Visibility.Visible : Visibility.Collapsed;
-                c.Text = me ? "" : "";
-                if (h.Child is DockPanel dp && dp.Children[1] is StackPanel sp && sp.Children[0] is TextBlock tb)
-                    tb.Foreground = me ? Ui.Res("AccentBrush") : Ui.Res("Fg");
+                // arrows: the next visible section, and it opens
+                int step = e.Key == Key.Down ? 1 : -1;
+                for (int i = index + step; i >= 0 && i < _list.Count; i += step)
+                    if (_list[i].Nav.Visibility == Visibility.Visible) { _list[i].Nav.Focus(); if (!Searching) ShowSection(i); break; }
+                e.Handled = true;
             }
-            Anim.Enter(body, 0, -6, 200);
-        }
-        header.MouseLeftButtonUp += (_, _) =>
-        {
-            if (body.Visibility == Visibility.Visible) { body.Visibility = Visibility.Collapsed; chevron.Text = ""; name.Foreground = Ui.Res("Fg"); }
-            else Open();
         };
-        _accordion.Add((header, body, chevron));
-        _openers.Add(Open);
-        _sections.Children.Add(card);
-        if (open) Dispatcher.BeginInvoke(Open);
+        // the keyboard focus ring: the accent around the item
+        s.Nav.GotKeyboardFocus += (_, _) => { s.Nav.BorderThickness = new Thickness(1); s.Nav.BorderBrush = Ui.Res("AccentBrush"); };
+        s.Nav.LostKeyboardFocus += (_, _) => s.Nav.BorderThickness = new Thickness(0);
+        _nav.Children.Add(s.Nav);
+        _list.Add(s);
+    }
+
+    void Ensure(Section s)
+    {
+        if (s.Built) return;
+        s.Built = true;
+        BeginScope(s.Key);
+        s.Body.Child = s.Build();
+    }
+
+    /// <summary>Shows one section (a search is cleared first: the section is what was asked for).</summary>
+    void ShowSection(int i, bool animate = true)
+    {
+        var s = _list[i];
+        Ensure(s);
+        bool changed = i != _current || Searching;
+        _current = i;
+        if (Searching) _search.Clear(); // → ApplySearch → Sync shows the section
+        else Sync(); // a setting changed in another section can show or hide rows here
+        Scroller.ScrollToTop();
+        if (animate && changed) Anim.Enter(s.Page, 0, 8, Anim.Base);
+    }
+
+    /// <summary>
+    /// After <see cref="Sync"/> decided the groups: which sections the list shows (basic: those with a group left; searching: all,
+    /// those without a match faded, the number of matches beside each) and which pages the right side shows.
+    /// </summary>
+    void ShowPages()
+    {
+        bool any = false;
+        for (int i = 0; i < _list.Count; i++)
+        {
+            var s = _list[i];
+            bool hasGroup(Func<GroupInfo, bool> ok) => _groups.Any(g => ok(g) && g.Outer.Visibility == Visibility.Visible && IsInside(g.Outer, s.Page));
+            if (Searching)
+            {
+                s.Matches = _groups.Where(g => g.Outer.Visibility == Visibility.Visible && IsInside(g.Outer, s.Page)).Sum(g => g.Matches);
+                any |= s.Matches > 0;
+                s.Page.Visibility = s.Matches > 0 ? Visibility.Visible : Visibility.Collapsed;
+                s.Nav.Visibility = Visibility.Visible;
+                s.Nav.Opacity = s.Matches > 0 ? 1 : 0.45;
+                s.Count.Text = s.Matches > 0 ? s.Matches.ToString() : "";
+            }
+            else
+            {
+                // a section all of whose groups are advanced leaves the list (the one open stays)
+                bool shown = i == _current || S.ShowAdvancedSettings || !s.Built || hasGroup(_ => true);
+                s.Nav.Visibility = shown ? Visibility.Visible : Visibility.Collapsed;
+                s.Nav.Opacity = 1;
+                s.Count.Text = "";
+                s.Page.Visibility = i == _current ? Visibility.Visible : Visibility.Collapsed;
+            }
+            bool on = !Searching && i == _current;
+            s.Nav.Background = on ? AccentTint(0x22) : Brushes.Transparent;
+            s.Mark.Visibility = on ? Visibility.Visible : Visibility.Hidden;
+            s.Name.Foreground = on ? Ui.Res("AccentBrush") : Ui.Res("Fg");
+            s.Name.FontWeight = on ? FontWeights.SemiBold : FontWeights.Normal;
+            s.Glyph.Foreground = on ? Ui.Res("AccentBrush") : Ui.Res("FgDim");
+            System.Windows.Automation.AutomationProperties.SetItemStatus(s.Nav, on ? L.T("wybrana") : "");
+            // searching: the section's name heads its matches, a little smaller than a section's own page title
+            if (s.Page.Children[0] is StackPanel head) head.Margin = new Thickness(2, Searching && any && s.Matches > 0 && _list.Take(i).Any(o => o.Matches > 0) ? 10 : 0, 0, Searching ? 10 : 16);
+        }
+        _noMatch.Visibility = Searching && !any ? Visibility.Visible : Visibility.Collapsed;
+        if (_todo != null) _todo.Visibility = Searching ? Visibility.Collapsed : Visibility.Visible;
+    }
+
+    static Brush AccentTint(byte alpha) => Ui.Res("AccentBrush") is SolidColorBrush a ? new SolidColorBrush(Color.FromArgb(alpha, a.Color.R, a.Color.G, a.Color.B)) : new SolidColorBrush(Th.Ink(0x18));
+
+    /// <summary>A match's "Pokaż w sekcji": the search goes, its section opens at that group, the group's card lights up for a moment.</summary>
+    void JumpTo(GroupInfo g)
+    {
+        int i = _list.FindIndex(s => IsInside(g.Outer, s.Page));
+        if (i < 0) return;
+        _reveal.Add(g); // its advanced rows too (the match may be one of them)
+        ShowSection(i, animate: false);
+        Dispatcher.BeginInvoke(() =>
+        {
+            if (g.Outer.Visibility != Visibility.Visible || !g.Outer.IsVisible) return;
+            _pages.UpdateLayout();
+            var y = g.Outer.TransformToAncestor(_pages).Transform(new Point()).Y;
+            Scroller.ScrollToVerticalOffset(Math.Max(0, y - 8));
+            if (!Anim.On || g.Card == null) return;
+            var brush = new SolidColorBrush(((SolidColorBrush)Ui.Res("AccentBrush")).Color);
+            g.Card.BorderBrush = brush;
+            brush.BeginAnimation(SolidColorBrush.ColorProperty, new System.Windows.Media.Animation.ColorAnimation(Th.Ink(0x14), TimeSpan.FromMilliseconds(Anim.Slow * 3))
+                { BeginTime = TimeSpan.FromMilliseconds(Anim.Slow), EasingFunction = Anim.EaseInOut });
+        }, DispatcherPriority.Loaded);
     }
 
     // ---------- Konta ----------
@@ -452,7 +554,7 @@ public sealed class SettingsWindow : DarkWindow
         syncNow.ToolTip = L.T("Zapisuje zmiany z tego komputera i od nowa czyta oraz scala pliki wszystkich komputerów (nie tylko te, które się zmieniły).");
         syncBox.Children.Add(syncNow);
         UpdateStatus();
-        p.Children.Add(Group(L.T("Konto"), Row(L.T("Nazwa konta"), null, name), Stacked(L.T("Folder danych"), L.T("Tu są zadania, kopie dzienne i raporty konta. Folder na Dysku Google albo w OneDrive synchronizuje komputery."), folder),
+        p.Children.Add(Group(L.T("Konto"), L.T("Nazwa konta i folder, w którym są jego dane."), Row(L.T("Nazwa konta"), null, name), Stacked(L.T("Folder danych"), L.T("Tu są zadania, kopie dzienne i raporty konta. Folder na Dysku Google albo w OneDrive synchronizuje komputery."), folder),
             Adv(Stacked(L.T("Synchronizacja komputerów"), L.T("Stan plików każdego komputera i ręczne scalenie wszystkiego od nowa."), syncBox))));
 
         // calendars
@@ -779,10 +881,14 @@ public sealed class SettingsWindow : DarkWindow
         place.Children.Add(refresh);
         var cityRow = Stacked(L.T("Miejscowość"), w.Enabled && !w.Ready ? L.T("Wpisz miasto i wybierz je z listy, aby włączyć prognozę.") : L.T("Do serwisu trafiają tylko jej współrzędne."), place,
             needed: w.Enabled && !w.Ready);
-        p.Children.Add(SwitchGroup(L.T("Pogoda w nagłówkach dni"), L.T("Symbol i temperatura maks. / min. na 16 dni (Open-Meteo, bez konta)."), w.Enabled, v => { w.Enabled = v; if (v) WeatherService.Refresh(); },
+        // how much of the forecast each day header shows; rain and wind are the parts of "Pełna"
+        var detail = Combo(new[] { ("off", L.T("Wyłączona")), ("basic", L.T("Podstawowa")), ("full", L.T("Pełna")) }, w.CellDetail is "off" or "basic" ? w.CellDetail : "full",
+            k => { w.CellDetail = k; App.Instance.ApplySettings(); }, 200);
+        p.Children.Add(SwitchGroup(L.T("Prognoza pogody"), L.T("16 dni z Open-Meteo, bez konta – w nagłówkach dni i na pasku."), w.Enabled, v => { w.Enabled = v; if (v) WeatherService.Refresh(); },
             cityRow,
-            Toggle(L.T("Opady"), L.T("Szansa (0–100%) i przewidywana ilość (mm)."), w.ShowRain, v => w.ShowRain = v),
-            Toggle(L.T("Wiatr"), L.T("Prędkość w km/h."), w.ShowWind, v => w.ShowWind = v)));
+            Row(L.T("Pogoda w nagłówkach dni"), L.T("Podstawowa: symbol i temperatura maks. / min. Pełna: także opady i wiatr."), detail),
+            When(Child(Toggle(L.T("Opady"), L.T("Szansa (0–100%) i przewidywana ilość (mm)."), w.ShowRain, v => w.ShowRain = v)), () => w.CellDetail is not ("off" or "basic")),
+            When(Child(Toggle(L.T("Wiatr"), L.T("Prędkość w km/h."), w.ShowWind, v => w.ShowWind = v)), () => w.CellDetail is not ("off" or "basic"))));
         WeatherService.Changed += ShowStatus;
         Closed += (_, _) => WeatherService.Changed -= ShowStatus;
         ShowStatus();
@@ -819,7 +925,13 @@ public sealed class SettingsWindow : DarkWindow
         panel.Children.Add(switcher);
         panel.Children.Add(Note(L.T("Połączenia ustawia się osobno dla każdego konta. Zadania trafiają do backlogu wybranego konta.")));
         panel.Children.Add(body);
+        // a one-off import from a Notion export file, next to Notion's settings (built before the account's body: its own scope)
+        var import = Btn(L.T("Importuj z Notion…"), "SecondaryButton", (_, _) => App.Instance.ImportNotion());
+        import.Margin = new Thickness(0);
+        var importGroup = Group(L.T("Import z pliku Notion"), L.T("Jednorazowo, bez tokenu: zadania z eksportu Notion (CSV albo ZIP)."),
+            Row(L.T("Plik eksportu"), null, import));
         Fill();
+        panel.Children.Add(importGroup);
         return panel;
     }
 
@@ -1310,10 +1422,10 @@ public sealed class SettingsWindow : DarkWindow
             second.Items.Add(new ComboBoxItem { Content = monitors[i].Label(i), Tag = monitors[i].Device });
         second.SelectedItem = second.Items.Cast<ComboBoxItem>().FirstOrDefault(it => (string)it.Tag == S.SecondMonitor) ?? second.Items[0];
         second.SelectionChanged += (_, _) => { if (second.SelectedItem is ComboBoxItem it) { S.SecondMonitor = (string)it.Tag; App.Instance.ApplySettings(); } };
-        p.Children.Add(Group(L.T("Monitory"),
+        p.Children.Add(Group(L.T("Monitory"), L.T("Na którym ekranie leży tablica."),
             Row(L.T("Monitor"), null, monCombo),
             Row(L.T("Drugi ekran"), L.T("Druga tablica z własnym widokiem, np. Dzień tutaj, a Timeline tam. Zmiany widać od razu na obu."), second)));
-        p.Children.Add(Group(L.T("Rozmiar i położenie"),
+        p.Children.Add(Group(L.T("Rozmiar i położenie"), L.T("Wielkość tablicy i jej miejsce na ekranie."),
             Row(L.T("Skala całości"), null, Slider(80, 220, S.UiScale * 100, v => S.UiScale = Math.Round(v) / 100, v => $"{v:0}%")),
             Row(L.T("Szerokość tablicy"), null, Slider(40, 100, S.WidthPercent, v => S.WidthPercent = v, v => $"{v:0}%")),
             Row(L.T("Wysokość tygodnia"), L.T("Do końca: od zegara aż do paska."), Slider(10, 100, S.WeekHeightPercent, v => S.WeekHeightPercent = v, v => v >= 99 ? L.T("do końca") : $"{v:0}%")),
@@ -1328,11 +1440,14 @@ public sealed class SettingsWindow : DarkWindow
         // one choice for folding done tasks into "✓ 3 zrobione": never, on past days, everywhere
         var fold = Combo(new[] { ("none", L.T("nie")), ("past", L.T("w minionych dniach")), ("all", L.T("we wszystkich dniach")) },
             S.CollapseDone ? "all" : S.FoldPastDone ? "past" : "none", k => { S.CollapseDone = k == "all"; S.FoldPastDone = k == "past"; App.Instance.ApplySettings(); });
-        p.Children.Add(Group(L.T("Widok"),
+        var start = Combo(new[] { ("last", L.T("Ostatnio używany")), ("week1", L.T("1 tydzień")), ("week2", L.T("2 tygodnie")), ("month", L.T("Miesiąc")), ("day", L.T("Dzień")) },
+            S.StartView is "week1" or "week2" or "month" or "day" ? S.StartView : "last", k => { S.StartView = k; SettingsStore.Save(S); }, 200);
+        p.Children.Add(Group(L.T("Widok"), L.T("Co tablica pokazuje i od czego zaczyna."),
+            Row(L.T("Widok przy starcie"), L.T("Widok, od którego tablica zaczyna po uruchomieniu programu."), start),
             Toggle(L.T("Pokazuj weekendy"), null, S.ShowWeekends, v => S.ShowWeekends = v),
             Toggle(L.T("Przycisk widoku roku (365 dni)"), null, S.ShowYearButton, v => S.ShowYearButton = v),
             Row(L.T("Zwijaj zrobione zadania"), L.T("Zrobione zadania dnia w jednej linii „✓ 3 zrobione” – rozwija ją kliknięcie."), fold)));
-        p.Children.Add(Group(L.T("Zadania"),
+        p.Children.Add(Group(L.T("Zadania"), L.T("Co dzieje się z zadaniami, gdy mijają dni."),
             Toggle(L.T("Przenoś niezrobione zadania na dziś"), L.T("Niezrobione zadania z minionych dni same trafiają na dziś."), S.AutoRollover, v => S.AutoRollover = v),
             Toggle(L.T("Zadania w trakcie na kolejne dni"), L.T("W trakcie, review i testy przechodzą na kolejne dni robocze aż do zrobienia (bez weekendów, świąt i urlopu)."), S.StretchActive, v => S.StretchActive = v),
             Toggle(L.T("Podsumowanie poprzedniego tygodnia"), L.T("Przy pierwszym uruchomieniu w tygodniu."), S.WeeklySummary, v => S.WeeklySummary = v)));
@@ -1367,12 +1482,12 @@ public sealed class SettingsWindow : DarkWindow
             { S.Lunch = $"{p.Start:hh\\:mm}-{p.End:hh\\:mm}"; lunch.Text = S.Lunch; App.Instance.ApplySettings(); }
             else lunch.Text = S.Lunch; // not a time range: back to what is set
         };
-        p.Children.Add(Group(L.T("Widok dnia"),
+        p.Children.Add(Group(L.T("Widok dnia"), L.T("Oś godzin i notatnik widoku Dzień."),
             Row(L.T("Godziny pracy"), L.T("Domyślne; każdy dzień może mieć własne – przeciągnij krawędzie na osi."), hours),
             Row(L.T("Przerwa na lunch"), L.T("Np. 12:00-12:30, co dzień roboczy; nie liczy się do pracy. Pusto: bez lunchu."), lunch),
             Toggle(L.T("Notatnik po lewej, oś godzin po prawej"), null, S.DayNotesLeft, v => S.DayNotesLeft = v)));
 
-        p.Children.Add(Group(L.T("Backlog i archiwum"),
+        p.Children.Add(Group(L.T("Backlog i archiwum"), L.T("Zadania bez daty i zakończone."),
             Row(L.T("Backlog"), null, Combo(new[] { ("drawer", L.T("Wysuwany po kliknięciu")), ("pinned", L.T("Przypięty z prawej strony")) }, S.BacklogMode == "pinned" ? "pinned" : "drawer",
                 k => { S.BacklogMode = k; App.Instance.ApplySettings(); }, 240)),
             When(Child(Row(L.T("Szerokość"), null, Slider(220, 560, S.BacklogWidth, v => S.BacklogWidth = v, v => $"{v:0} px"))), () => S.BacklogMode == "pinned")));
@@ -1417,7 +1532,7 @@ public sealed class SettingsWindow : DarkWindow
             sw.MouseLeftButtonUp += (_, _) => { S.Accent = hex; Mark(sw); App.Instance.ApplySettings(); };
             swatches.Children.Add(sw);
         }
-        p.Children.Add(Group(L.T("Styl"),
+        p.Children.Add(Group(L.T("Styl"), L.T("Motyw, kolor i charakter całego programu."),
             Row(L.T("Motyw"), L.T("Jasny i Glass: szkło z odcieniem tapety. Ciemny: neutralny grafit, cienkie linie. Zmiana po ponownym uruchomieniu."), themeBox),
             Row(L.T("Kolor akcentu"), null, swatches),
             Toggle(L.T("Zaokrąglone narożniki"), L.T("Wyłączone: proste rogi, a tablica i paski przylegają do krawędzi ekranu."), S.RoundCorners, v => S.RoundCorners = v),
@@ -1428,7 +1543,7 @@ public sealed class SettingsWindow : DarkWindow
         refresh.Margin = new Thickness(0);
         var background = Combo(new[] { ("frosted", L.T("Matowe szkło")), ("glass", L.T("Przezroczyste szkło")), ("solid", L.T("Pełne, bez przezroczystości")) },
             S.Opaque ? "solid" : S.Blur ? "frosted" : "glass", k => { S.Opaque = k == "solid"; if (k != "solid") S.Blur = k == "frosted"; App.Instance.ApplySettings(); }, 240);
-        p.Children.Add(Group(L.T("Tło"),
+        p.Children.Add(Group(L.T("Tło"), L.T("Co widać pod szkłem tablicy."),
             Row(L.T("Tło tablicy"), L.T("Matowe: rozmyta tapeta pod szkłem. Przezroczyste: ostra tapeta. Pełne: jednolity kolor."), background),
             When(Child(Row(L.T("Przyciemnienie"), null, Slider(0, 95, S.TintOpacity * 100, v => S.TintOpacity = v / 100, v => $"{v:0}%"))), () => !S.Opaque),
             When(Child(Row(L.T("Rozmycie"), null, Slider(0, 100, S.BlurStrength, v => S.BlurStrength = v, v => $"{v:0}"))), () => !S.Opaque && S.Blur),
@@ -1440,7 +1555,7 @@ public sealed class SettingsWindow : DarkWindow
 
 
         // the task state: a bar that fills up, or a round icon (the shape says the state, the colours help)
-        p.Children.Add(Group(L.T("Zadania i przyciski"),
+        p.Children.Add(Group(L.T("Zadania i przyciski"), L.T("Wygląd zadań i górnego paska tablicy."),
             Row(L.T("Znacznik stanu zadania"), L.T("Pasek wypełnia się z postępem; koło jak w Linear / Jira – czytelne też bez kolorów."),
                 Combo(new[] { ("bar", L.T("Pasek (wypełnia się)")), ("circle", L.T("Koło (jak Linear / Jira)")) }, S.StateIcon, k => { S.StateIcon = k; App.Instance.ApplySettings(); }, 220)),
             Row(L.T("Rozmiar tekstu zadań"), null, Slider(10, 17, S.FontSize, v => S.FontSize = Math.Round(v * 2) / 2, v => $"{Math.Round(v * 2) / 2:0.0}")),
@@ -1477,7 +1592,7 @@ public sealed class SettingsWindow : DarkWindow
         }, 260);
         p.Children.Add(Group(null, RowWith(L.T("Pasek"), kindHint, kind)));
 
-        p.Children.Add(When(Group(L.T("Pasek z dockiem"),
+        p.Children.Add(When(Group(L.T("Pasek z dockiem"), L.T("Pasek przez cały ekran zamiast paska zadań Windows."),
             Row(L.T("Położenie"), null, Combo(new[] { ("top", L.T("Góra ekranu")), ("bottom", L.T("Dół ekranu")) }, S.AppBarTop ? "top" : "bottom",
                 tag => { S.AppBarTop = tag == "top"; App.Instance.ApplySettings(); })),
             Row(L.T("Wysokość"), L.T("Ikony docka: 36, 28 albo 20 px; napisy i kółka rosną razem z paskiem."), Combo(new[] { ("large", L.T("Duży")), ("medium", L.T("Średni")), ("small", L.T("Mały")) }, S.BarSize,
@@ -1509,7 +1624,7 @@ public sealed class SettingsWindow : DarkWindow
             };
             meters.Children.Add(chip);
         }
-        p.Children.Add(When(Group(L.T("Na pasku"),
+        p.Children.Add(When(Group(L.T("Na pasku"), L.T("Co pasek pokazuje obok godziny."),
             Toggle(L.T("Pogoda teraz"), L.T("Miejscowość ustawiasz w sekcji Pogoda; odświeżana co 30 minut."), S.BarWeather, v => S.BarWeather = v),
             Row(L.T("Obciążenie"), L.T("Kręgi jak w Menedżerze zadań, odczyt co 2 s, tylko gdy pasek jest widoczny."), meters),
             When(Child(Row(L.T("Kolory kółek"), L.T("Stopniowo: od spokojnej szarości do swojego koloru wraz z obciążeniem. Zawsze: każde w swoim kolorze."),
@@ -1605,21 +1720,23 @@ public sealed class SettingsWindow : DarkWindow
         warn.MaxWidth = 240;
         warn.Margin = new Thickness(0, 4, 0, 0);
         void UpdateWarn() => warn.Visibility = App.Instance.HotkeyTaken ? Visibility.Visible : Visibility.Collapsed;
-        var hot = Combo(new[] { ("Ctrl+Shift+Space", L.T("Ctrl + Shift + Spacja")), ("Ctrl+Alt+D", "Ctrl + Alt + D"), ("Ctrl+Alt+T", "Ctrl + Alt + T"), ("Win+Shift+D", "Win + Shift + D"), ("", L.T("Wyłączony")) }, S.Hotkey,
-            k => { S.Hotkey = k; App.Instance.ApplySettings(); UpdateWarn(); }, 200);
+        // shows the shortcut that works now (a taken default is replaced by the first free one); choosing one keeps it, even taken
+        var hot = Combo(new[] { ("Ctrl+Shift+Space", L.T("Ctrl + Shift + Spacja")), ("Ctrl+Alt+D", "Ctrl + Alt + D"), ("Ctrl+Alt+T", "Ctrl + Alt + T"), ("Win+Shift+D", "Win + Shift + D"), ("", L.T("Wyłączony")) },
+            S.HotkeyPicked ? S.Hotkey : App.Instance.ActiveHotkey,
+            k => { S.Hotkey = k; S.HotkeyPicked = true; App.Instance.ApplySettings(); UpdateWarn(); }, 200);
         UpdateWarn();
         var hotBox = new StackPanel { HorizontalAlignment = HorizontalAlignment.Right };
         hotBox.Children.Add(hot);
         hotBox.Children.Add(warn);
 
-        p.Children.Add(Group(L.T("Program"),
+        p.Children.Add(Group(L.T("Program"), L.T("Język, autostart i skrót do tablicy."),
             Row("Język / Language", null, langRow),
             Toggle(L.T("Uruchamiaj razem z Windows"), null, S.StartWithWindows, v => S.StartWithWindows = v),
             Row(L.T("Skrót klawiszowy"), L.T("Pokazuje tablicę na wierzchu z polem nowego zadania na dziś; Esc chowa."), hotBox),
             Toggle(L.T("Otwieraj linki Notion w aplikacji Notion"), L.T("Zamiast w przeglądarce."), S.OpenNotionInApp, v => S.OpenNotionInApp = v)));
         var remind = Combo(new[] { ("-1", L.T("Wyłączone")), ("0", L.T("W chwili rozpoczęcia")), ("5", L.T("5 min przed")), ("10", L.T("10 min przed")), ("15", L.T("15 min przed")) },
             S.TaskReminder.ToString(), k => { S.TaskReminder = int.Parse(k); SettingsStore.Save(S); AlarmService.Reschedule(); });
-        p.Children.Add(Group(L.T("Alarmy i przypomnienia"),
+        p.Children.Add(Group(L.T("Alarmy i przypomnienia"), L.T("Dźwięki i przypomnienia o zadaniach z godziną."),
             Toggle(L.T("Dźwięk alarmów"), null, S.AlarmSound, v => S.AlarmSound = v),
             Row(L.T("Przypomnienie o zadaniach z godziną"), L.T("Zadania z godziną w treści, np. „14-16 przegląd”."), remind)));
         return p;
@@ -1638,7 +1755,7 @@ public sealed class SettingsWindow : DarkWindow
         var shared = setup != null ? Updater.VersionOf(setup) : null;
         var check = Btn(L.T("Sprawdź"), "SecondaryButton", (_, _) => Updater.Check(askAgain: true));
         check.Margin = new Thickness(0);
-        p.Children.Add(Group(L.T("Program"),
+        p.Children.Add(Group(L.T("Program"), L.T("Wersja, instalacja i aktualizacje."),
             Row(L.F("Wersja {0}", Installer.Version), installed
                 ? L.F("Zainstalowany w {0}. Odinstalujesz go stąd albo w Ustawieniach Windows → Aplikacje.", Installer.InstallDir)
                 : L.T("Ta kopia nie jest zainstalowana. Instalacja kopiuje program do folderu użytkownika, dodaje skrót w menu Start i wpis w „Aplikacje i funkcje” (bez uprawnień administratora)."), btn),
@@ -1671,7 +1788,7 @@ public sealed class SettingsWindow : DarkWindow
         });
         imp.Margin = new Thickness(0);
         bRow.Children.Add(imp);
-        p.Children.Add(Group(L.T("Kopia zapasowa"),
+        p.Children.Add(Group(L.T("Kopia zapasowa"), L.T("Wszystko w jednym pliku – na inny komputer albo na wszelki wypadek."),
             Stacked(L.T("Wszystkie konta w jednym pliku ZIP"), L.T("Zadania, kopie dzienne, raporty i ustawienia. Przywracanie scala zadania z tablicą – nowsza wersja każdego zadania wygrywa."), bRow)));
         var where = Label(L.T("Dane: foldery kont  ·  ustawienia: %APPDATA%\\TaskWall"), 11, "FgFaint");
         where.Margin = new Thickness(2, 8, 0, 0);
@@ -1685,33 +1802,31 @@ public sealed class SettingsWindow : DarkWindow
     readonly List<(FrameworkElement El, Func<bool> When, string Scope)> _when = new();
 
     /// <summary>
-    /// A card of rows that folds like a drop-down: its header (the name; folded, what is inside or what it is for; a switch when the
-    /// whole group is one feature that can be off) and the rows under it, a fine line between two of them – none above a row that
-    /// belongs to the one before it (<see cref="Child"/>).
+    /// A card of rows, always open: its header (the name a step bigger, a short line on what the group is for, a switch when the
+    /// whole group is one feature that can be off) on a band of its own, a line under it, then the rows with a fine line between
+    /// two of them – none above a row that belongs to the one before it (<see cref="Child"/>).
     /// </summary>
     sealed class GroupInfo
     {
         public FrameworkElement Outer = null!;
-        public Border? Header;
+        public Border? Card;
         public Border Body = null!;
         public Panel Rows = null!;
-        public TextBlock? Sub, Chevron;
-        public string? Hint;
-        public string Key = "", Scope = "", Title = "";
+        /// <summary>"Pokaż w sekcji →" on a match while searching.</summary>
+        public FrameworkElement? Jump;
+        public string Scope = "", Title = "";
         public Func<bool>? On;
-        public bool Open;
         /// <summary>Rows matching the search at the last <see cref="Sync"/> (0 when not searching).</summary>
         public int Matches;
     }
 
     readonly List<GroupInfo> _groups = new();
-    /// <summary>Which groups are open (by section and name), for as long as TaskWall runs: a group opened stays open the next time.</summary>
-    static readonly Dictionary<string, bool> OpenGroups = new();
+    /// <summary>Groups reached from a search match: their advanced rows stay shown while the window is open.</summary>
+    readonly HashSet<GroupInfo> _reveal = new();
     /// <summary>Rows that belong to the row before them (a slider of a choice above it): no line between them.</summary>
     readonly HashSet<FrameworkElement> _children = new();
-    /// <summary>The section (or the account's / connection's body) being built: the groups' keys and what a rebuild forgets.</summary>
+    /// <summary>The section (or the account's / connection's body) being built: what a rebuild forgets.</summary>
     string _scope = "";
-    int _ordinal;
     bool _syncQueued;
 
     void BeginScope(string scope)
@@ -1720,7 +1835,6 @@ public sealed class SettingsWindow : DarkWindow
         _groups.RemoveAll(g => g.Scope == scope);
         _when.RemoveAll(w => w.Scope == scope);
         _scope = scope;
-        _ordinal = 0;
     }
 
     T When<T>(T el, Func<bool> when) where T : FrameworkElement
@@ -1744,7 +1858,7 @@ public sealed class SettingsWindow : DarkWindow
         Dispatcher.BeginInvoke(() => { _syncQueued = false; Sync(); }, DispatcherPriority.Loaded);
     }
 
-    /// <summary>A setting changed: the rows that depend on it appear or go, the lines between rows and the folded headers follow.</summary>
+    /// <summary>A setting changed (or the search, or the advanced switch): the rows that depend on it appear or go, the lines between rows, the groups and sections follow.</summary>
     void Sync()
     {
         foreach (var (el, when, _) in _when) el.Visibility = when() ? Visibility.Visible : Visibility.Collapsed;
@@ -1756,9 +1870,9 @@ public sealed class SettingsWindow : DarkWindow
         foreach (var g in _groups)
         {
             bool first = true;
-            var names = new List<string>();
             g.Matches = 0;
             bool groupHit = Searching && g.Title.Length > 0 && HasAllWords(Fold(g.Title));
+            bool hideAdvanced = !S.ShowAdvancedSettings && !_reveal.Contains(g);
             foreach (FrameworkElement r in g.Rows.Children)
             {
                 if (r is Border frame && frame.Visibility == Visibility.Visible)
@@ -1768,7 +1882,7 @@ public sealed class SettingsWindow : DarkWindow
                         if (RowMatches(frame, groupHit)) g.Matches++;
                         else { frame.Visibility = Visibility.Collapsed; _filtered.Add(frame); }
                     }
-                    else if (!S.ShowAdvancedSettings && frame.Child is FrameworkElement inner && IsAdvanced(inner))
+                    else if (hideAdvanced && frame.Child is FrameworkElement inner && IsAdvanced(inner))
                     {
                         frame.Visibility = Visibility.Collapsed;
                         _filtered.Add(frame);
@@ -1776,145 +1890,101 @@ public sealed class SettingsWindow : DarkWindow
                 }
                 if (r.Visibility != Visibility.Visible) continue;
                 if (r is Border b) b.BorderThickness = new Thickness(0, first || _children.Contains(b) ? 0 : 1, 0, 0);
-                if (r is Border { Child: FrameworkElement { Tag: string name } } && !_children.Contains(r)) names.Add(name);
                 first = false;
             }
+            if (groupHit && g.Matches == 0) g.Matches = 1; // a group found by its name alone (a switch with no rows shown)
             if (conditional.Contains(g.Outer) && g.Outer.Visibility != Visibility.Visible) g.Matches = 0; // the whole group does not apply now
             bool on = g.On?.Invoke() ?? true;
-            bool open = g.Header == null || (Searching ? g.Matches > 0 : g.Open && on);
-            if (first && g.On == null) g.Outer.Visibility = Visibility.Collapsed; // nothing to show (a hidden group's own When decides otherwise)
+            // nothing to show (every row advanced, or none applies) – a group with a switch keeps its header; a hidden group's own When decides otherwise
+            if (first && g.On == null) g.Outer.Visibility = Visibility.Collapsed;
             else if (!_when.Any(w => ReferenceEquals(w.El, g.Outer))) g.Outer.Visibility = Visibility.Visible;
             if (Searching && g.Matches == 0) g.Outer.Visibility = Visibility.Collapsed;
-            g.Body.Visibility = open && !first ? Visibility.Visible : Visibility.Collapsed;
-            if (g.Header != null)
-            {
-                double r = Th.Corner(8);
-                g.Header.CornerRadius = g.Body.Visibility == Visibility.Visible ? new CornerRadius(r, r, 0, 0) : new CornerRadius(r);
-                g.Header.Cursor = on && !first ? Cursors.Hand : null;
-                if (g.Chevron != null)
-                {
-                    g.Chevron.Visibility = on && !first ? Visibility.Visible : Visibility.Hidden;
-                    g.Chevron.Text = open ? "" : "";
-                }
-                System.Windows.Automation.AutomationProperties.SetItemStatus(g.Header, open ? L.T("rozwinięta") : L.T("zwinięta"));
-            }
-            if (g.Sub != null)
-            {
-                // open: what the group is for (if it says); folded: that, or the names of what is inside
-                string text = open ? g.Hint ?? "" : g.Hint ?? string.Join(", ", names.Select((n, i) => i == 0 ? n : Lower(n)));
-                g.Sub.Text = text;
-                g.Sub.Visibility = text.Length > 0 ? Visibility.Visible : Visibility.Collapsed;
-            }
+            g.Body.Visibility = !first && (on || Searching) ? Visibility.Visible : Visibility.Collapsed;
+            if (g.Jump != null) g.Jump.Visibility = Searching ? Visibility.Visible : Visibility.Collapsed;
         }
+        ShowPages();
     }
 
-    /// <summary>"Kolor akcentu" → "kolor akcentu" in a list after a comma (names like "CPU" or "Notion" stay).</summary>
-    static string Lower(string s) => s.Length > 1 && char.IsUpper(s[0]) && char.IsLower(s[1]) ? char.ToLower(s[0], L.Culture) + s[1..] : s;
-
-    /// <summary>A group of rows (no name: always open, for a section's first choice).</summary>
+    /// <summary>A group of rows (no name: just the card, for a section's first choice).</summary>
     FrameworkElement Group(string? title, params FrameworkElement[] rows) => MakeGroup(title, null, null, rows);
 
-    /// <summary>A group with a short line under its name saying what it is for (accounts, connections).</summary>
+    /// <summary>A group with a short line under its name saying what it is for.</summary>
     FrameworkElement Group(string? title, string? hint, params FrameworkElement[] rows) => MakeGroup(title, hint, null, rows);
 
     /// <summary>A group that is one feature with a switch in its header (the dock, the forecast): its rows only while it is on.</summary>
     FrameworkElement SwitchGroup(string title, string? hint, bool value, Action<bool> set, params FrameworkElement[] rows)
     {
         bool current = value;
-        GroupInfo? info = null;
-        var sw = SwitchControl(title, value, v =>
-        {
-            current = v;
-            set(v);
-            if (v && info != null) { info.Open = true; OpenGroups[info.Key] = true; } // switched on: its options at hand
-        });
-        var outer = MakeGroup(title, hint, (sw, () => current), rows);
-        info = _groups[^1];
-        return outer;
-    }
-
-    void SetOpen(GroupInfo g, bool open)
-    {
-        if (g.Open == open) return;
-        g.Open = open;
-        OpenGroups[g.Key] = open;
-        Sync();
-        if (open) Anim.Enter(g.Body, 0, -4, 160);
+        var sw = SwitchControl(title, value, v => { current = v; set(v); });
+        return MakeGroup(title, hint, (sw, () => current), rows);
     }
 
     FrameworkElement MakeGroup(string? title, string? hint, (System.Windows.Controls.Primitives.ToggleButton Switch, Func<bool> On)? toggle, FrameworkElement[] rows)
     {
-        var g = new GroupInfo { Hint = hint, Scope = _scope, On = toggle?.On };
-        var outer = new StackPanel { Margin = new Thickness(0, title == null ? 4 : 8, 0, 0) };
+        var g = new GroupInfo { Scope = _scope, On = toggle?.On, Title = title ?? "" };
+        var outer = new StackPanel { Margin = new Thickness(0, 0, 0, 16) };
+        double r = Th.Corner(10);
         var card = new Border
         {
-            CornerRadius = new CornerRadius(Th.Corner(8)), BorderThickness = new Thickness(1), BorderBrush = new SolidColorBrush(Th.Ink(0x12)),
-            Background = new SolidColorBrush(Th.Ink(0x07)),
+            CornerRadius = new CornerRadius(r), BorderThickness = new Thickness(1), BorderBrush = new SolidColorBrush(Th.Ink(0x14)),
+            Background = new SolidColorBrush(Th.Ink(0x06)),
         };
+        g.Card = card;
         var inside = new StackPanel();
         card.Child = inside;
         outer.Children.Add(card);
 
         var list = new StackPanel();
-        bool needed = false;
-        foreach (var r in rows)
+        foreach (var row in rows)
         {
             // each row in its own frame: the line above it (Sync leaves it off the first visible one and off a row's own child)
-            bool child = _children.Contains(r);
-            var frame = new Border { Child = r, Padding = child ? new Thickness(14, 0, 14, 10) : new Thickness(14, 10, 14, 10), BorderBrush = new SolidColorBrush(Th.Ink(0x10)), Visibility = r.Visibility };
-            if (child) { _children.Add(frame); Dim(r); }
-            int i = _when.FindIndex(w => ReferenceEquals(w.El, r));
-            if (i >= 0) { _when[i] = (frame, _when[i].When, _when[i].Scope); r.Visibility = Visibility.Visible; }
+            bool child = _children.Contains(row);
+            var frame = new Border { Child = row, Padding = child ? new Thickness(18, 0, 18, 10) : new Thickness(18, 10, 18, 10), BorderBrush = new SolidColorBrush(Th.Ink(0x10)), Visibility = row.Visibility };
+            if (child) { _children.Add(frame); Dim(row); }
+            int i = _when.FindIndex(w => ReferenceEquals(w.El, row));
+            if (i >= 0) { _when[i] = (frame, _when[i].When, _when[i].Scope); row.Visibility = Visibility.Visible; }
             list.Children.Add(frame);
-            needed |= HasNeeded(r);
         }
         g.Rows = list;
-        g.Body = new Border { Child = list };
+        g.Body = new Border { Child = list, Padding = new Thickness(0, 2, 0, 2) };
 
         if (title != null)
         {
-            // the header: the name, under it a short line, the switch (if any) and the chevron on the right
-            g.Key = _scope + "/" + title;
-            g.Title = title;
+            // the header on a band of its own: the name a step bigger (semibold), what the group is for under it, then a line
             var head = new Grid();
             head.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
             head.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
             head.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
             var names = new StackPanel { VerticalAlignment = VerticalAlignment.Center };
-            var name = Label(title, 13, "Fg", FontWeights.SemiBold);
-            names.Children.Add(name);
-            g.Sub = Label("", 11.5, "FgFaint");
-            g.Sub.TextTrimming = TextTrimming.CharacterEllipsis;
-            g.Sub.Margin = new Thickness(0, 2, 0, 0);
-            names.Children.Add(g.Sub);
+            names.Children.Add(Label(title, (double)Application.Current.Resources["TextL"], "Fg", FontWeights.SemiBold));
+            if (hint != null)
+            {
+                var sub = Label(hint, (double)Application.Current.Resources["TextS"], "FgDim");
+                sub.TextWrapping = TextWrapping.Wrap;
+                sub.Margin = new Thickness(0, 3, 0, 0);
+                names.Children.Add(sub);
+            }
             head.Children.Add(names);
+            var jump = Btn(L.T("Pokaż w sekcji") + " →", "LinkButton", (_, _) => JumpTo(g));
+            jump.VerticalAlignment = VerticalAlignment.Center;
+            jump.Margin = new Thickness(12, 0, 0, 0);
+            jump.Visibility = Visibility.Collapsed;
+            Grid.SetColumn(jump, 1);
+            head.Children.Add(jump);
+            g.Jump = jump;
             if (toggle is { } t)
             {
                 t.Switch.Margin = new Thickness(18, 0, 0, 0);
                 t.Switch.VerticalAlignment = VerticalAlignment.Center;
-                Grid.SetColumn(t.Switch, 1);
+                Grid.SetColumn(t.Switch, 2);
                 head.Children.Add(t.Switch);
             }
-            g.Chevron = new TextBlock { FontFamily = Ui.Font("IconFont"), FontSize = 10, Foreground = Ui.Res("FgDim"), VerticalAlignment = VerticalAlignment.Center, Margin = new Thickness(16, 0, 2, 0) };
-            Grid.SetColumn(g.Chevron, 2);
-            head.Children.Add(g.Chevron);
-            var header = new Border { Child = head, Padding = new Thickness(14, 11, 14, 11), Background = Brushes.Transparent, Focusable = true };
+            var header = new Border { Child = head, Padding = new Thickness(18, 13, 18, 12), Background = new SolidColorBrush(Th.Ink(0x06)), CornerRadius = new CornerRadius(r, r, 0, 0) };
             System.Windows.Automation.AutomationProperties.SetName(header, title);
-            Anim.HoverBackground(header, Colors.Transparent, Th.Ink(0x0A));
-            g.Header = header;
-            // the first group of a section opens by itself (and one that still needs something filled in), the rest folded
-            g.Open = OpenGroups.TryGetValue(g.Key, out var known) ? known : _ordinal == 0 || needed;
-            _ordinal++;
-            void Flip()
-            {
-                if (g.On?.Invoke() == false || g.Rows.Children.OfType<FrameworkElement>().All(r => r.Visibility != Visibility.Visible)) return;
-                SetOpen(g, !g.Open);
-            }
-            header.MouseLeftButtonUp += (_, e) => { if (toggle == null || e.OriginalSource is not DependencyObject d || !IsInside(d, toggle.Value.Switch)) Flip(); };
-            header.KeyDown += (_, e) => { if (e.Key is Key.Enter or Key.Space && ReferenceEquals(e.OriginalSource, header)) { Flip(); e.Handled = true; } };
+            System.Windows.Automation.AutomationProperties.SetHeadingLevel(header, System.Windows.Automation.AutomationHeadingLevel.Level2);
             inside.Children.Add(header);
             g.Body.BorderThickness = new Thickness(0, 1, 0, 0);
-            g.Body.BorderBrush = new SolidColorBrush(Th.Ink(0x10));
+            g.Body.BorderBrush = new SolidColorBrush(Th.Ink(0x14));
         }
         inside.Children.Add(g.Body);
         g.Outer = outer;
@@ -1927,15 +1997,6 @@ public sealed class SettingsWindow : DarkWindow
     static void Dim(FrameworkElement row)
     {
         if (row is Grid { Children: [StackPanel { Children: [TextBlock name, ..] }, ..] }) { name.Foreground = Ui.Res("FgDim"); name.FontSize = 12; }
-    }
-
-    /// <summary>Does a row hold a "UZUPEŁNIJ" mark (then its group opens by itself)?</summary>
-    static bool HasNeeded(DependencyObject d)
-    {
-        if (d is FrameworkElement { Tag: "needed" }) return true;
-        foreach (var c in LogicalTreeHelper.GetChildren(d).OfType<DependencyObject>())
-            if (HasNeeded(c)) return true;
-        return false;
     }
 
     /// <summary>The name and the short line under it (the left side of a row).</summary>
