@@ -1116,6 +1116,8 @@ public sealed class AppSettings
     public string Layer { get; set; } = "work";
     /// <summary>"week1", "week2", "month" or "year" – restored on start.</summary>
     public string View { get; set; } = "week2";
+    /// <summary>The view the board opens on: "last" (the one used last, <see cref="View"/>), "week1", "week2", "month" or "day".</summary>
+    public string StartView { get; set; } = "last";
     /// <summary>Screen device name (\\.\DISPLAY2); empty = primary.</summary>
     public string Monitor { get; set; } = "";
 
@@ -1238,6 +1240,8 @@ public sealed class AppSettings
     public string Language { get; set; } = "pl";
     /// <summary>"Ctrl+Shift+Space", "Ctrl+Alt+D", "Ctrl+Alt+T", "Win+Shift+D" or "" (off).</summary>
     public string Hotkey { get; set; } = "Ctrl+Shift+Space";
+    /// <summary>The user chose the shortcut in Settings: a taken one stays (with a warning) instead of the first free one being used.</summary>
+    public bool HotkeyPicked { get; set; }
     /// <summary>Last version of the shared settings (taskwall-settings.json in the work folder) this computer has – UTC.</summary>
     public DateTime? SharedModified { get; set; }
     public string? SharedHash { get; set; }

@@ -21,6 +21,8 @@ public sealed class WeatherSettings
     public bool ShowRain { get; set; } = true;
     /// <summary>Show the day's top wind speed (km/h).</summary>
     public bool ShowWind { get; set; } = true;
+    /// <summary>The forecast in the day headers: "off", "basic" (symbol and temperatures) or "full" (rain and wind too, as chosen).</summary>
+    public string CellDetail { get; set; } = "full";
     [System.Text.Json.Serialization.JsonIgnore] public bool Ready => Enabled && (Latitude != 0 || Longitude != 0);
 }
 
