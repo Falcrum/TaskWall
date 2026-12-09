@@ -675,10 +675,12 @@ public sealed class NotesEditor : DockPanel
 
     static Color? ColorOf(Brush b) => b is SolidColorBrush s ? s.Color : null;
 
-    static SolidColorBrush Fading(Color from, Color to, int ms)
+    static SolidColorBrush Fading(Color from, Color to, int ms, Action? completed = null)
     {
         var br = new SolidColorBrush(from);
-        br.BeginAnimation(SolidColorBrush.ColorProperty, new System.Windows.Media.Animation.ColorAnimation(to, TimeSpan.FromMilliseconds(ms)) { EasingFunction = new System.Windows.Media.Animation.QuadraticEase() });
+        var an = new System.Windows.Media.Animation.ColorAnimation(to, TimeSpan.FromMilliseconds(ms)) { EasingFunction = new System.Windows.Media.Animation.QuadraticEase() };
+        if (completed != null) an.Completed += (_, _) => completed();
+        br.BeginAnimation(SolidColorBrush.ColorProperty, an);
         return br;
     }
 
@@ -692,7 +694,15 @@ public sealed class NotesEditor : DockPanel
         int ms = done ? 220 : 140;
         foreach (var run in Runs(p.Inlines).Skip(1))
         {
-            run.Foreground = done ? Fading(fg, faint, ms) : Fading(faint, fg, ms);
+            // The colour the run inherits when it has no local one: a link's accent, otherwise the editor's text colour.
+            var own = run.Parent is Hyperlink h && ColorOf(h.Foreground) is { } hc ? hc : fg;
+            if (done) run.Foreground = Fading(own, faint, ms);
+            else
+            {
+                var r = run;
+                // Unticked: once the fade ends the run inherits again (links keep their accent), unless it was ticked again meanwhile.
+                run.Foreground = Fading(faint, own, ms, () => { if (r.Parent != null && !IsTodoChecked(p)) r.ClearValue(TextElement.ForegroundProperty); });
+            }
             if (!done) continue;
             var line = new TextDecoration(TextDecorationLocation.Strikethrough, new Pen(Fading(Color.FromArgb(0, faint.R, faint.G, faint.B), faint, ms), 1), 0, TextDecorationUnit.FontRecommended, TextDecorationUnit.FontRecommended);
             run.TextDecorations = new TextDecorationCollection { line };
