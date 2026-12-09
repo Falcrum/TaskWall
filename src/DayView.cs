@@ -102,7 +102,14 @@ public sealed class DayView : Grid
         _notesCard.Child = right;
         Children.Add(At2(_notesCard, 2));
         // a note is saved where it was loaded from (that account, that day) – never into the account switched to since
-        _notes.Changed += md => (_noteStore ?? _host.Store()).SetNote(_noteKey ?? Key(_date), md);
+        _notes.Changed += (md, basis) =>
+        {
+            var store = _noteStore ?? _host.Store();
+            var key = _noteKey ?? Key(_date);
+            store.SetNote(key, md, basis);
+            // another computer's version came in while typing: the note now holds both – shown at once
+            if (store.Note(key) is var saved && saved != md && ReferenceEquals(store, _noteStore) && key == _noteKey) _notes.Load(saved);
+        };
         _notes.ExportClicked += ExportMenu;
         _scroll.SizeChanged += (_, e) => { if (Math.Abs(e.NewSize.Height - e.PreviousSize.Height) > 0.5) Render(); };
 
@@ -116,6 +123,9 @@ public sealed class DayView : Grid
         _clock.Tick += (_, _) => { if (IsVisible && _drag == null && !_menuOpen) MoveNow(); };
         _clock.Start();
     }
+
+    /// <summary>What was typed into the notes goes to the store now (before a sync, a switch of account, the exit).</summary>
+    public void FlushNotes() => _notes.Flush();
 
     /// <summary>The board closed: no more ticks.</summary>
     public void StopTimers() => _clock.Stop();

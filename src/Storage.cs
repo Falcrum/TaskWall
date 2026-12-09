@@ -36,6 +36,39 @@ static class Log
     }
 }
 
+/// <summary>
+/// Files in the cloud folder are never seen half-written: the text goes to "name.tmp" (the sync clients skip *.tmp),
+/// is flushed to the disk, and only then takes the file's place in one step. A file the sync client holds for a moment
+/// is tried again a few times.
+/// </summary>
+static class SafeFile
+{
+    public static void WriteTemp(string tmp, string text)
+    {
+        var bytes = new UTF8Encoding(false).GetBytes(text);
+        using var fs = new FileStream(tmp, FileMode.Create, FileAccess.Write, FileShare.None);
+        fs.Write(bytes, 0, bytes.Length);
+        fs.Flush(true); // on the disk before it replaces anything
+    }
+
+    public static void Replace(string tmp, string path)
+    {
+        for (int attempt = 0; ; attempt++)
+        {
+            try { File.Move(tmp, path, true); return; }
+            catch (IOException) when (attempt < 6) { Thread.Sleep(120); }
+            catch (UnauthorizedAccessException) when (attempt < 6) { Thread.Sleep(120); }
+        }
+    }
+
+    public static void Write(string path, string text)
+    {
+        var tmp = path + ".tmp";
+        WriteTemp(tmp, text);
+        Replace(tmp, path);
+    }
+}
+
 static class SettingsStore
 {
     public static readonly string Dir = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData), "TaskWall");
@@ -146,9 +179,7 @@ static class SettingsStore
         {
             SharedSettings.Push(s); // the part that follows the user to other computers (when it changed)
             Directory.CreateDirectory(Path.GetDirectoryName(FilePath)!);
-            var tmp = FilePath + ".tmp";
-            File.WriteAllText(tmp, JsonSerializer.Serialize(s, Json.Options));
-            File.Move(tmp, FilePath, true);
+            SafeFile.Write(FilePath, JsonSerializer.Serialize(s, Json.Options));
         }
         catch (Exception ex) { Log.Error("settings save", ex); }
     }
@@ -357,18 +388,43 @@ public sealed class BoardStore
         bool read = false;
         foreach (var f in _pre?.DeviceFiles ?? Directory.GetFiles(DeviceFolder, "board-*.json"))
         {
+            bool mine = string.Equals(f, DeviceFile, StringComparison.OrdinalIgnoreCase);
             // a computer silent for half a year: its data went into the others long ago (and its old tombstones are pruned)
-            if (!string.Equals(f, DeviceFile, StringComparison.OrdinalIgnoreCase) && WriteTimeUtc(f) < DateTime.UtcNow.AddDays(-180)) continue;
+            if (!mine && WriteTimeUtc(f) < DateTime.UtcNow.AddDays(-180)) continue;
+            // a conflict copy of a computer's file made by the sync client ("board-PC (1).json"): read like the others
+            var health = mine ? null : HealthOf(f);
+            if (health != null) health.FileTime = WriteTimeUtc(f).ToLocalTime();
             DiskState d;
             try { d = Read(f, _seenDevices.GetValueOrDefault(f)); }
-            catch (Exception ex) { Log.Error("device file " + Path.GetFileName(f), ex); continue; } // held by the sync client: next time
-            if (d.Data == null || d.Hash == null) continue;
-            if (_seenDevices.TryGetValue(f, out var seen) && seen == d.Hash) continue;
+            catch (Exception ex)
+            {
+                // held by the sync client: next time (what was merged from it before stays – nothing counts as deleted)
+                Log.Error("device file " + Path.GetFileName(f), ex);
+                if (health != null) health.Problem = L.T("plik zajęty przez program synchronizujący – pominięty, spróbuję ponownie");
+                continue;
+            }
+            if (d.Unreadable)
+            {
+                // half-synced / cut off: skipped this time, never read as an empty board
+                if (health != null) health.Problem = L.T("plik niepełny (jeszcze się synchronizuje?) – pominięty, spróbuję ponownie");
+                continue;
+            }
+            if (d.Data == null || d.Hash == null) { if (health != null && d.Hash != null) health.Problem = null; continue; }
+            if (_seenDevices.TryGetValue(f, out var seen) && seen == d.Hash) { if (health != null) health.Problem = null; continue; }
             _seenDevices[f] = d.Hash;
-            if (string.Equals(f, DeviceFile, StringComparison.OrdinalIgnoreCase) && d.Hash == _lastDeviceHash) continue; // ours, as written
+            if (mine && d.Hash == _lastDeviceHash) continue; // ours, as written
             before ??= Canon(Data);
-            Data = Merge(Data, d.Data);
+            var stamps = health != null ? Stamps(Data) : null;
+            Data = MergeHere(Data, d.Data);
+            NoteClock();
             read = true;
+            if (health != null)
+            {
+                health.Problem = null;
+                health.Read = DateTime.Now;
+                health.Changes = Changes(stamps!, Stamps(Data));
+                if (health.Changes != null) health.Merged = DateTime.Now;
+            }
         }
         return read && Canon(Data) != before;
     }
@@ -379,11 +435,123 @@ public sealed class BoardStore
         var hash = Hash(json);
         if (hash == _lastDeviceHash && File.Exists(DeviceFile)) return;
         Directory.CreateDirectory(DeviceFolder);
-        var tmp = DeviceFile + ".tmp";
-        File.WriteAllText(tmp, json, new UTF8Encoding(false));
-        File.Move(tmp, DeviceFile, true);
+        SafeFile.Write(DeviceFile, json);
         _lastDeviceHash = hash;
         _seenDevices[DeviceFile] = hash;
+    }
+
+    // ---------- sync health (Settings → Konta): what came from which computer, and when; problems; conflicts ----------
+
+    /// <summary>One other computer's file as last read.</summary>
+    public sealed class DeviceSync
+    {
+        public string Computer { get; set; } = "";
+        /// <summary>When its file was last written (as this computer sees it), when it was last read with something new, merged with changes.</summary>
+        public DateTime? FileTime { get; set; }
+        public DateTime? Read { get; set; }
+        public DateTime? Merged { get; set; }
+        /// <summary>What its last read brought ("zadania 2, notatki 1"), null = nothing new.</summary>
+        public string? Changes { get; set; }
+        /// <summary>Why its file wasn't read the last time (held, half-synced); null = fine.</summary>
+        public string? Problem { get; set; }
+    }
+
+    readonly Dictionary<string, DeviceSync> _deviceSync = new(StringComparer.OrdinalIgnoreCase);
+    public IReadOnlyList<DeviceSync> DeviceSyncs => _deviceSync.Values.OrderBy(x => x.Computer, StringComparer.OrdinalIgnoreCase).ToList();
+    /// <summary>Edits both computers made without seeing each other's (both versions kept), newest last.</summary>
+    public List<(DateTime At, string What)> Conflicts { get; } = new();
+    /// <summary>The last "Synchronizuj teraz" (everything read and merged again).</summary>
+    public DateTime? LastForcedSync { get; private set; }
+    /// <summary>How far ahead of this computer's clock the newest change read from the folder was (a computer whose clock is fast); null = not ahead.</summary>
+    public TimeSpan? ClockAhead { get; private set; }
+
+    DeviceSync HealthOf(string file)
+    {
+        var name = Path.GetFileNameWithoutExtension(file);
+        if (name.StartsWith("board-", StringComparison.OrdinalIgnoreCase)) name = name[6..];
+        else if (name.Equals("board", StringComparison.OrdinalIgnoreCase)) name = "board.json";
+        if (!_deviceSync.TryGetValue(name, out var h)) _deviceSync[name] = h = new DeviceSync { Computer = name };
+        return h;
+    }
+
+    /// <summary>
+    /// Stamps are causal (an edit is always later than what it was made from), so a fast clock only decides between
+    /// edits made at the same time; it is shown (changes "from the future" in the merged data), not corrected.
+    /// </summary>
+    void NoteClock()
+    {
+        var newest = Data.Tasks.Select(t => t.Modified).Concat(Data.Notes?.Values.Select(n => n.Modified) ?? Enumerable.Empty<DateTime>()).DefaultIfEmpty(DateTime.MinValue).Max();
+        var ahead = newest - DateTime.UtcNow;
+        ClockAhead = ahead > TimeSpan.FromMinutes(2) ? ahead : null;
+    }
+
+    /// <summary>Every record's stamp by kind ("t:" task, "n:" note …), to tell what a merge changed.</summary>
+    static Dictionary<string, long> Stamps(BoardData d)
+    {
+        var s = new Dictionary<string, long>();
+        foreach (var t in d.Tasks) s["t:" + t.Id] = t.Modified.Ticks;
+        foreach (var kv in d.Deleted) s["x:" + kv.Key] = kv.Value.Ticks;
+        if (d.Notes != null) foreach (var kv in d.Notes) s["n:" + kv.Key] = kv.Value.Modified.Ticks;
+        foreach (var a in d.Alarms) s["a:" + a.Id] = a.Modified.Ticks;
+        foreach (var kv in d.Days) s["d:" + kv.Key] = kv.Value.Modified.Ticks;
+        if (d.CompanyDays != null) foreach (var kv in d.CompanyDays) s["d:c" + kv.Key] = kv.Value.Modified.Ticks;
+        foreach (var r in d.Rules.Concat(d.MarkRules)) s["r:" + r.Id] = r.Modified.Ticks;
+        s["o:categories"] = d.CategoriesModified.Ticks;
+        s["o:marks"] = d.MarksModified.Ticks;
+        if (d.Bin != null) foreach (var e in d.Bin) s["b:" + e.Task.Id] = e.Task.Modified.Ticks;
+        return s;
+    }
+
+    /// <summary>"zadania 2, notatki 1" – what is new or changed in <paramref name="after"/>; null = nothing.</summary>
+    static string? Changes(Dictionary<string, long> before, Dictionary<string, long> after)
+    {
+        var counts = new Dictionary<char, int>();
+        foreach (var (k, v) in after)
+            if (!before.TryGetValue(k, out var was) || was != v) counts[k[0]] = counts.GetValueOrDefault(k[0]) + 1;
+        if (counts.Count == 0) return null;
+        var parts = new List<string>();
+        void Add(char k, string label) { if (counts.TryGetValue(k, out var n)) parts.Add(L.F(label, n)); }
+        Add('t', "zadania {0}");
+        Add('x', "usunięte {0}");
+        Add('n', "notatki {0}");
+        Add('a', "alarmy {0}");
+        Add('d', "dni {0}");
+        Add('r', "serie {0}");
+        Add('o', "kategorie / oznaczenia {0}");
+        Add('b', "kosz {0}");
+        return string.Join(", ", parts);
+    }
+
+    /// <summary>
+    /// "Synchronizuj teraz": everything read and merged again – this computer's pending changes written, every computer's
+    /// file and board.json read whole (not only the ones whose content changed since the last read).
+    /// </summary>
+    public void ForceSync()
+    {
+        _seenDevices.Clear();
+        _lastHash = null;
+        LastForcedSync = DateTime.Now;
+        SyncNow();
+    }
+
+    /// <summary>Conflicts found by <see cref="Merge"/> on this thread (null = not collected).</summary>
+    [ThreadStatic] static List<string>? _mergeConflicts;
+
+    /// <summary>A merge done for this store: the conflicts it kept both sides of go into <see cref="Conflicts"/>.</summary>
+    BoardData MergeHere(BoardData a, BoardData b)
+    {
+        _mergeConflicts = new();
+        try { return Merge(a, b); }
+        finally
+        {
+            foreach (var c in _mergeConflicts)
+            {
+                Conflicts.Add((DateTime.Now, c));
+                Log.Error("sync conflict (both versions kept): " + c);
+            }
+            if (Conflicts.Count > 20) Conflicts.RemoveRange(0, Conflicts.Count - 20);
+            _mergeConflicts = null;
+        }
     }
     public string BackupFolder => Path.Combine(Folder, "backup");
     public DateTime? LastSaved { get; private set; }
@@ -399,7 +567,7 @@ public sealed class BoardStore
     {
         var other = TryRead(path);
         if (other.Data == null) return false;
-        Data = Merge(Data, other.Data);
+        Data = MergeHere(Data, other.Data);
         EnsureCategories();
         MarkDirty();
         ExternalChange?.Invoke();
@@ -415,9 +583,7 @@ public sealed class BoardStore
             var hash = Hash(json);
             if (hash == _mirrorHash) return;
             Directory.CreateDirectory(MirrorFolder);
-            var path = Path.Combine(MirrorFolder, FileName);
-            File.WriteAllText(path + ".tmp", json, new UTF8Encoding(false));
-            File.Move(path + ".tmp", path, true);
+            SafeFile.Write(Path.Combine(MirrorFolder, FileName), json);
             _mirrorHash = hash;
         }
         catch (Exception ex) { Log.Error("local copy", ex); }
@@ -576,7 +742,7 @@ public sealed class BoardStore
             if (!string.IsNullOrEmpty(before)) StartWatching();
             throw;
         }
-        Data = Merge(current, Data); // the instances the UI holds (an open editor, a running timer) stay live
+        Data = MergeHere(current, Data); // the instances the UI holds (an open editor, a running timer) stay live
         SaveNow();
         ExternalChange?.Invoke();
     }
@@ -599,6 +765,7 @@ public sealed class BoardStore
         t.Touch();
         t.Created ??= DateTime.UtcNow;
         Data.Deleted.Remove(t.Id);
+        Data.DeletedFrom?.Remove(t.Id);
         Data.Bin?.RemoveAll(e => e.Task.Id == t.Id); // back from the bin (or Ctrl+Z)
         Data.Tasks.Add(t);
         MarkDirty();
@@ -660,7 +827,7 @@ public sealed class BoardStore
             t.Order = ++order;
             // an automatic change: one tick newer only, so an edit made on another computer meanwhile (done, deleted,
             // edited) still wins over it when its file arrives
-            t.Modified = t.Modified.AddTicks(1);
+            t.Nudge();
             n++;
         }
         if (n > 0) { _undo.Clear(); MarkDirty(); } // Ctrl+Z never puts carried tasks back on yesterday
@@ -684,7 +851,7 @@ public sealed class BoardStore
             t.WorkedDays.Remove(last);
             t.DayStates?.Remove(last);
             t.Day = last;
-            t.Modified = t.Modified.AddTicks(1);
+            t.Nudge();
             n++;
         }
         if (n > 0) { _undo.Clear(); MarkDirty(); }
@@ -751,6 +918,7 @@ public sealed class BoardStore
     {
         Data.Tasks.Remove(t);
         Data.Deleted[t.Id] = Stamp.After(t.Modified);
+        (Data.DeletedFrom ??= new())[t.Id] = t.Modified; // the version deleted: a copy edited elsewhere after it isn't dropped silently
         if (skipOccurrence && t.RuleDay != null && Rule(t.RuleId) is { } r && !r.Skips.Contains(t.RuleDay))
         {
             r.Skips.Add(t.RuleDay);
@@ -1196,12 +1364,25 @@ public sealed class BoardStore
 
     public string Note(string day) => Data.Notes != null && Data.Notes.TryGetValue(day, out var n) ? n.Text : "";
 
-    public void SetNote(string day, string text)
+    /// <summary>
+    /// Stores a day's note. <paramref name="basis"/>: the text the editor started from – when the stored note changed
+    /// meanwhile (another computer's version came in while typing), both versions stay instead of the typed one
+    /// silently replacing the newer one.
+    /// </summary>
+    public void SetNote(string day, string text, string? basis = null)
     {
         Data.Notes ??= new();
-        var before = Data.Notes.TryGetValue(day, out var n) ? n.Modified : DateTime.MinValue;
-        if (n != null && n.Text == text) return;
-        Data.Notes[day] = new DayNote { Text = text, Modified = Stamp.After(before), Extra = n?.Extra };
+        Data.Notes.TryGetValue(day, out var n);
+        var current = n?.Text ?? "";
+        if (n != null && current == text) return;
+        if (n == null && text.Length == 0) return; // nothing there, nothing typed
+        if (basis != null && current != basis && current.Trim().Length > 0 && !text.Contains(current.Trim(), StringComparison.Ordinal))
+        {
+            text = text.Trim().Length == 0 ? current : DayNote.Join(text, current); // an emptied editor never wipes the newer text
+            Conflicts.Add((DateTime.Now, L.F("Notatka {0}: zmieniona tu i na innym komputerze – obie wersje zachowane", day)));
+            Log.Error($"note {day}: changed here and elsewhere – both kept");
+        }
+        Data.Notes[day] = DayNote.Next(n, text, DeviceName);
         MarkDirty();
     }
 
@@ -1295,6 +1476,7 @@ public sealed class BoardStore
     {
         var c = t.Clone();
         c.Modified = default;
+        c.Sync = null; // stamps only: not a change to undo
         return JsonSerializer.Serialize(c);
     }
 
@@ -1392,6 +1574,7 @@ public sealed class BoardStore
             var disk = Read(FilePath);
             if (disk.Unreadable)
             {
+                HealthOf(FilePath).Problem = L.T("plik niepełny (jeszcze się synchronizuje?) – pominięty, spróbuję ponownie");
                 // Possibly a half-synced file; give the sync client about a minute before giving up on it.
                 if (++_unreadableCount < 20)
                 {
@@ -1409,7 +1592,7 @@ public sealed class BoardStore
 
             if (disk.Data != null && disk.Hash != _lastHash)
             {
-                Data = Merge(Data, disk.Data);
+                Data = MergeShared(disk.Data);
                 merged = true;
             }
             if (MergeDevices()) merged = true;
@@ -1425,7 +1608,7 @@ public sealed class BoardStore
             else
             {
                 var tmp = FilePath + ".tmp"; // OneDrive / Drive / Dropbox skip *.tmp files
-                File.WriteAllText(tmp, json, new UTF8Encoding(false));
+                SafeFile.WriteTemp(tmp, json);
                 // the sync client may have dropped a newer file in meanwhile: merge that first instead of overwriting it
                 if (disk.Hash != null && FileHash(FilePath) is { } now && now != disk.Hash)
                 {
@@ -1433,7 +1616,7 @@ public sealed class BoardStore
                     MarkDirty();
                     return;
                 }
-                File.Move(tmp, FilePath, true);
+                SafeFile.Replace(tmp, FilePath);
                 _lastHash = hash;
                 LastSaved = DateTime.Now;
                 SetError(null);
@@ -1476,6 +1659,22 @@ public sealed class BoardStore
         catch (Exception ex) { Log.Error("backup", ex); }
     }
 
+    /// <summary>board.json (still written for older versions) merged in, shown as "board.json" in the sync health.</summary>
+    BoardData MergeShared(BoardData disk)
+    {
+        var h = HealthOf(FilePath);
+        var before = Stamps(Data); // taken first: the merge updates this board's tasks in place
+        var merged = MergeHere(Data, disk);
+        Data = merged;
+        NoteClock();
+        h.Problem = null;
+        h.Read = DateTime.Now;
+        try { h.FileTime = WriteTimeUtc(FilePath).ToLocalTime(); } catch { }
+        h.Changes = Changes(before, Stamps(merged));
+        if (h.Changes != null) h.Merged = DateTime.Now;
+        return merged;
+    }
+
     internal void CheckDisk()
     {
         using var watch = Watchdog.Step("reading the folder of " + Layer);
@@ -1485,7 +1684,7 @@ public sealed class BoardStore
             if (disk.Data != null && disk.Hash != _lastHash)
             {
                 var diskCanon = Canon(disk.Data);
-                var merged = Merge(Data, disk.Data);
+                var merged = MergeShared(disk.Data);
                 Data = merged;
                 _version++;
                 _undo.Clear();
@@ -1537,7 +1736,7 @@ public sealed class BoardStore
             // a copy that couldn't be moved away (locked): merged once, not again on every poll
             var stamp = $"{f}|{File.GetLastWriteTimeUtc(f).Ticks}";
             if (!_mergedCopies.Add(stamp)) continue;
-            Data = Merge(Data, copy.Data);
+            Data = MergeHere(Data, copy.Data);
             any = true;
             try
             {
@@ -1588,23 +1787,57 @@ public sealed class BoardStore
     public static BoardData Merge(BoardData a, BoardData b)
     {
         var result = new BoardData { Extra = a.Extra ?? b.Extra };
-        foreach (var kv in a.Deleted.Concat(b.Deleted))
-            if (!result.Deleted.TryGetValue(kv.Key, out var t) || kv.Value > t)
+        // tombstones: the newest deletion of each task, with the version it deleted (the latest one of equal deletions)
+        foreach (var src in new[] { a, b })
+            foreach (var kv in src.Deleted)
+            {
+                bool newer = !result.Deleted.TryGetValue(kv.Key, out var t) || kv.Value > t;
+                if (!newer && kv.Value != t) continue;
                 result.Deleted[kv.Key] = kv.Value;
+                if (src.DeletedFrom?.TryGetValue(kv.Key, out var from) == true)
+                {
+                    result.DeletedFrom ??= new();
+                    if (newer || !result.DeletedFrom.TryGetValue(kv.Key, out var had) || from > had) result.DeletedFrom[kv.Key] = from;
+                }
+                else if (newer) result.DeletedFrom?.Remove(kv.Key);
+            }
+        var kept = new List<TrashEntry>(); // versions that would have been lost: they go to the bin
 
         // a's (local) instances are kept and updated in place, so references held by the UI stay valid
         var byId = new Dictionary<string, TaskItem>();
         foreach (var t in a.Tasks) byId[t.Id] = t;
         foreach (var t in b.Tasks)
         {
-            if (!byId.TryGetValue(t.Id, out var existing)) byId[t.Id] = t;
-            else if (t.Modified > existing.Modified || (t.Modified == existing.Modified && string.CompareOrdinal(TieBreak(t), TieBreak(existing)) > 0))
-                existing.CopyFrom(t);
+            if (!byId.TryGetValue(t.Id, out var existing)) { byId[t.Id] = t; continue; }
+            if (ReferenceEquals(existing, t)) continue;
+            int c = t.Modified.CompareTo(existing.Modified);
+            if (c == 0) c = string.CompareOrdinal(TieBreak(t), TieBreak(existing));
+            if (c == 0) continue; // the same task
+            var newer = c > 0 ? t : existing;
+            if (existing.IsLegacy || t.IsLegacy)
+            {
+                // a copy from a version before 0.56 (no part times): the newer copy as a whole, as then
+                if (ReferenceEquals(newer, t)) { existing.CopyFrom(t); existing.MarkSeen(); }
+                continue;
+            }
+            // per part: one computer's rename and the other's "done" both stay
+            var merged = TaskParts.Merge(existing, t, newer, out var lost);
+            existing.CopyFrom(merged);
+            existing.Modified = merged.Modified;
+            existing.MarkSeen();
+            if (lost != null) kept.Add(KeepCopy(lost, merged.Modified, L.F("Zadanie „{0}”: tekst zmieniony na obu komputerach – druga wersja („{1}”) jest w koszu", merged.Text, lost.Text)));
         }
 
-        result.Tasks = byId.Values
-            .Where(t => !result.Deleted.TryGetValue(t.Id, out var del) || del < t.Modified)
-            .ToList();
+        result.Tasks = new List<TaskItem>(byId.Count);
+        foreach (var t in byId.Values)
+        {
+            if (!result.Deleted.TryGetValue(t.Id, out var del) || del < t.Modified) { result.Tasks.Add(t); continue; }
+            // deleted on one computer while edited on the other (an edit newer than the version that was deleted, which
+            // never saw the deletion): the deletion stays, the edited version goes to the bin instead of vanishing.
+            // A few ticks newer only = an automatic change (carried on to today), not an edit.
+            if (result.DeletedFrom?.TryGetValue(t.Id, out var from) == true && t.Modified.Ticks - from.Ticks > 10)
+                kept.Add(KeepCopy(t, del, L.F("Zadanie „{0}”: usunięte na jednym komputerze, zmienione na drugim – zmieniona wersja jest w koszu", t.Text)));
+        }
 
         // the same Notion page imported on two computers before they saw each other's file: one task stays
         foreach (var dup in result.Tasks.Where(t => t.NotionId != null).GroupBy(t => t.NotionId).Where(g => g.Count() > 1).ToList())
@@ -1617,6 +1850,7 @@ public sealed class BoardStore
                 keep.TrackStart ??= t.TrackStart;
                 if (keep.Checklist is not { Count: > 0 } && t.Checklist is { Count: > 0 }) keep.Checklist = t.Checklist;
                 result.Deleted[t.Id] = t.Modified;
+                result.DeletedFrom?.Remove(t.Id); // the same task twice, not an edit to keep
                 result.Tasks.Remove(t);
             }
         }
@@ -1626,9 +1860,16 @@ public sealed class BoardStore
             result.Days[kv.Key] = result.Days.TryGetValue(kv.Key, out var d) ? DayInfo.Merge(d, kv.Value) : kv.Value;
         if (a.Notes != null || b.Notes != null)
         {
+            // per day: the version that has seen the other's; written on both without seeing each other – both texts stay
             result.Notes = new();
             foreach (var kv in (a.Notes ?? new()).Concat(b.Notes ?? new()))
-                if (!result.Notes.TryGetValue(kv.Key, out var n) || kv.Value.Modified > n.Modified) result.Notes[kv.Key] = kv.Value;
+            {
+                if (!result.Notes.TryGetValue(kv.Key, out var n)) { result.Notes[kv.Key] = kv.Value; continue; }
+                var m = DayNote.Merge(n, kv.Value);
+                if (!ReferenceEquals(m, n) && !ReferenceEquals(m, kv.Value) && m.Text.Contains(DayNote.ConflictHeader, StringComparison.Ordinal))
+                    _mergeConflicts?.Add(L.F("Notatka {0}: zmieniona na obu komputerach – obie wersje zachowane", kv.Key));
+                result.Notes[kv.Key] = m;
+            }
         }
         if (a.CompanyDays != null || b.CompanyDays != null)
         {
@@ -1664,11 +1905,19 @@ public sealed class BoardStore
         result.Alarms = alarms.Values.ToList();
 
         // bin: the newest copy of each entry; one restored somewhere (live again, newer than the copy) leaves it
-        if (a.Bin != null || b.Bin != null)
+        if (a.Bin != null || b.Bin != null || kept.Count > 0)
         {
             var bin = new Dictionary<string, TrashEntry>();
             foreach (var e in (a.Bin ?? new()).Concat(b.Bin ?? new()))
                 if (!bin.TryGetValue(e.Task.Id, out var cur) || e.Task.Modified > cur.Task.Modified) bin[e.Task.Id] = e;
+            // versions a merge would have lost; reported once (the other files may still hold the same version)
+            foreach (var e in kept)
+            {
+                if (bin.ContainsKey(e.Task.Id)) continue;
+                bin[e.Task.Id] = e;
+                if (_keptWhy.TryGetValue(e, out var why)) _mergeConflicts?.Add(why);
+            }
+            _keptWhy.Clear();
             var live = result.Tasks.ToDictionary(t => t.Id, t => t.Modified);
             result.Bin = bin.Values.Where(e => !(live.TryGetValue(e.Task.Id, out var m) && m >= e.Task.Modified)).OrderBy(e => e.Task.Id, StringComparer.Ordinal).ToList(); // a fixed order: no rewriting back and forth
         }
@@ -1692,12 +1941,36 @@ public sealed class BoardStore
     /// <summary>Deterministic winner when two edits carry the same timestamp (both PCs must agree).</summary>
     static string TieBreak(TaskItem t) => JsonSerializer.Serialize(t);
 
+    /// <summary>Why each kept version went to the bin (reported when it is new there).</summary>
+    [ThreadStatic] static Dictionary<TrashEntry, string>? _keptWhyField;
+    static Dictionary<TrashEntry, string> _keptWhy => _keptWhyField ??= new(ReferenceEqualityComparer.Instance);
+
+    /// <summary>
+    /// A version of a task a merge would otherwise lose, as a bin entry (restorable for <see cref="BinDays"/> days). Its id
+    /// comes from the version itself, so both computers make the same entry and it is kept once.
+    /// </summary>
+    static TrashEntry KeepCopy(TaskItem lost, DateTime when, string why)
+    {
+        var c = lost.Clone();
+        c.Id = lost.Id + "~" + TaskParts.Hash(lost.Text + "|" + lost.Modified.Ticks)[..8];
+        c.TrackStart = null; // a copy's timer doesn't run
+        c.Sync = null;
+        var e = new TrashEntry { Task = c, Deleted = when };
+        _keptWhy[e] = why;
+        return e;
+    }
+
     void Prune()
     {
         // tombstones are tiny – keep them for 2 years, so a laptop that was off for months can't resurrect deleted tasks
         var cutoff = DateTime.UtcNow.AddYears(-2);
         foreach (var id in Data.Deleted.Where(kv => kv.Value < cutoff).Select(kv => kv.Key).ToList())
             Data.Deleted.Remove(id);
+        if (Data.DeletedFrom != null)
+        {
+            foreach (var id in Data.DeletedFrom.Keys.Where(id => !Data.Deleted.ContainsKey(id)).ToList()) Data.DeletedFrom.Remove(id);
+            if (Data.DeletedFrom.Count == 0) Data.DeletedFrom = null;
+        }
         Data.Trash = null;
         foreach (var key in Data.Days.Where(kv => kv.Value.Mark == null && kv.Value.WorkStart == null && kv.Value.WorkEnd == null && kv.Value.Overtime == null && kv.Value.Afk == null && kv.Value.Modified < cutoff).Select(kv => kv.Key).ToList())
             Data.Days.Remove(key);

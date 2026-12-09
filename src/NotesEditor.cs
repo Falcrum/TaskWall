@@ -66,8 +66,13 @@ public sealed class NotesEditor : DockPanel
     static readonly FontFamily Symbols = new("Segoe UI Symbol");
     const string Unchecked = "☐", Checked = "☑";
 
-    /// <summary>The text changed (Markdown), a moment after the last key.</summary>
-    public event Action<string>? Changed;
+    /// <summary>
+    /// The text changed (Markdown), a moment after the last key; with the text it was typed over (what was loaded or
+    /// saved last), so the store can tell when another computer's version came in meanwhile.
+    /// </summary>
+    public event Action<string, string>? Changed;
+    /// <summary>Typed into since the last load / save (only then is the text saved, and a newer stored one waits).</summary>
+    bool _dirty;
     /// <summary>The export button (the day view knows the other days' notes).</summary>
     public event Action<FrameworkElement>? ExportClicked;
     public bool Editing => _box.IsKeyboardFocusWithin || _src.IsKeyboardFocusWithin;
@@ -109,8 +114,8 @@ public sealed class NotesEditor : DockPanel
         area.Children.Add(_hint);
         Children.Add(area);
 
-        _box.TextChanged += (_, _) => { UpdateHint(); QueueMarks(); if (!_loading) { _save.Stop(); _save.Start(); } };
-        _src.TextChanged += (_, _) => { UpdateHint(); QueueMarks(); if (!_loading) { _save.Stop(); _save.Start(); } };
+        _box.TextChanged += (_, _) => { UpdateHint(); QueueMarks(); if (!_loading) { _dirty = true; _save.Stop(); _save.Start(); } };
+        _src.TextChanged += (_, _) => { UpdateHint(); QueueMarks(); if (!_loading) { _dirty = true; _save.Stop(); _save.Start(); } };
         // the marks and numbers follow the text: scrolling, a new width (wrapping), the caret's line (the gutter's bright number)
         foreach (var tb in new System.Windows.Controls.Primitives.TextBoxBase[] { _box, _src }) tb.AddHandler(ScrollViewer.ScrollChangedEvent, new ScrollChangedEventHandler((_, _) => QueueMarks()));
         _src.SelectionChanged += (_, _) => QueueMarks();
@@ -239,10 +244,16 @@ public sealed class NotesEditor : DockPanel
         : _box.Document.Blocks.Count <= 1 && _box.Document.Blocks.FirstBlock is Paragraph { Tag: null } fp && new TextRange(fp.ContentStart, fp.ContentEnd).IsEmpty)
         ? Visibility.Visible : Visibility.Collapsed;
 
-    /// <summary>Shows a note (Markdown). Ignored while the user types into it (their version wins and is saved).</summary>
+    /// <summary>
+    /// Shows a note (Markdown). A newer text from another computer comes in even while the editor has the focus (the
+    /// caret stays where it was); only while there is typing not saved yet it waits – that save then keeps both
+    /// versions (see <see cref="BoardStore.SetNote"/>) and the result comes back here.
+    /// </summary>
     public void Load(string markdown, bool force = false)
     {
-        if (!force && (Editing || markdown == _last)) return;
+        if (!force && (markdown == _last || _dirty)) return;
+        bool keepCaret = !force && Editing;
+        int caret = keepCaret ? (_source ? _src.CaretIndex : _box.Document.ContentStart.GetOffsetToPosition(_box.CaretPosition)) : 0;
         _loading = true;
         try
         {
@@ -253,18 +264,29 @@ public sealed class NotesEditor : DockPanel
             if (_box.Document.Blocks.Count == 0) _box.Document.Blocks.Add(new Paragraph());
             _box.IsUndoEnabled = true;
             _last = markdown;
+            _dirty = false;
+            _save.Stop();
+            if (keepCaret)
+            {
+                if (_source) _src.CaretIndex = Math.Min(caret, _src.Text.Length);
+                else _box.CaretPosition = _box.Document.ContentStart.GetPositionAtOffset(caret)?.GetInsertionPosition(LogicalDirection.Forward) ?? _box.Document.ContentEnd;
+            }
         }
         finally { _loading = false; }
         UpdateHint();
     }
 
+    /// <summary>Saves what was typed (nothing when nothing was: a note only shown is never written back).</summary>
     public void Flush()
     {
-        if (_loading) return;
+        if (_loading || !_dirty) return;
+        _save.Stop();
+        _dirty = false;
         var md = Markdown;
         if (md == _last) return;
+        var basis = _last;
         _last = md;
-        Changed?.Invoke(md);
+        Changed?.Invoke(md, basis);
     }
 
     void ClearAll()

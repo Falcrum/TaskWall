@@ -227,6 +227,7 @@ public partial class App : Application
     /// <summary>Starts a fresh copy (it waits for this one to exit) – e.g. after changing the language.</summary>
     public void Restart()
     {
+        foreach (var b in Boards) try { b.FlushNotes(); } catch { }
         foreach (var s in Stores.Values) try { s.SaveNow(); } catch { }
         var all = Environment.GetCommandLineArgs().Skip(1).ToList();
         int w = all.IndexOf("--wait-for");
@@ -448,6 +449,8 @@ public partial class App : Application
 
     protected override void OnExit(ExitEventArgs e)
     {
+        // the last words typed into a day's notes (the editor saves a moment after the last key) are saved too
+        foreach (var b in Boards) try { b.FlushNotes(); } catch (Exception ex) { Log.Error("notes on exit", ex); }
         foreach (var s in Stores.Values)
             try { s.SaveNow(); } catch (Exception ex) { Log.Error("save on exit", ex); }
         // the bar gives its strip of the screen back; the guard sees a clean exit and ends

@@ -414,7 +414,11 @@ public partial class BoardWindow : GlassWindow
     public void EndEditing()
     {
         if (_openEditors > 0) Keyboard.ClearFocus(); // LostKeyboardFocus commits into the current store
+        FlushNotes();
     }
+
+    /// <summary>The day's notes typed in the last moment go to the store (before a sync, the exit).</summary>
+    public void FlushNotes() => _dayView?.FlushNotes();
 
     /// <summary>Global hotkey: today's "add task" box, ready to type.</summary>
     public void QuickAdd()
