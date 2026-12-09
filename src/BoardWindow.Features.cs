@@ -378,7 +378,7 @@ public partial class BoardWindow
         if (tagCounts.Count > 0)
             Filter(L.T("Kategoria"), _tagFilter, tagCounts.Select(g => (g.Key, $"{(g.Key == TaskItem.MeetingTag ? "Meeting" : Store.CategoryFor(g.Key)?.Name ?? g.Key)}  ({g.Count()})")), v => _tagFilter = v);
         if (prioCounts.Count > 0)
-            Filter(L.T("Priorytet"), _prioFilter, prioCounts.Select(g => (g.Key, $"{g.Key}  ({g.Count()})"))
+            Filter(L.T("Priorytet"), _prioFilter, prioCounts.Select(g => (g.Key, $"{PriorityShown(g.Key)}  ({g.Count()})"))
                 .Append((NoPriority, $"{L.T("bez priorytetu")}  ({all.Count(t => string.IsNullOrEmpty(t.Priority))})")), v => _prioFilter = v);
         if (statusCounts.Count > 0)
             Filter(L.T("Status"), _statusFilter, statusCounts.Select(g => (g.Key, $"{g.Key}  ({g.Count()})")), v => _statusFilter = v);

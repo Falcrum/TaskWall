@@ -10,8 +10,16 @@ public sealed class HelpWindow : DarkWindow
 {
     static HelpWindow? _open;
 
+    const string StartSection = "Jak zacząć";
+
     static readonly (string Section, (string Example, string What)[] Rows)[] Sections =
     {
+        (StartSection, new[]
+        {
+            ("jutro Raport 14-16 !!", "jutro, 14:00–16:00 (estymacja 2 h), średni priorytet"),
+            ("pt 2h Review #art", "w piątek, 2 godziny, kategoria ART"),
+            ("za 3 dni Telefon do banku", "za trzy dni, bez godziny"),
+        }),
         ("Nowe zadanie – sprytne dodawanie", new[]
         {
             ("jutro · pojutrze · dziś", "dzień (na początku albo na końcu tekstu)"),
@@ -78,7 +86,7 @@ public sealed class HelpWindow : DarkWindow
     {
         Title = L.T("Komendy i skróty");
         Width = 720;
-        Height = 760;
+        Height = System.Math.Min(760, SystemParameters.WorkArea.Height - 40); // never taller than the screen (a cut-off top hid the first rows)
         ResizeMode = ResizeMode.CanResize;
         Topmost = true;
         var p = new StackPanel { Margin = new Thickness(22, 16, 22, 20) };
@@ -87,6 +95,12 @@ public sealed class HelpWindow : DarkWindow
             var head = Label(L.Up(L.T(section)), 11.5, "FgDim", FontWeights.Bold);
             head.Margin = new Thickness(0, 14, 0, 6);
             p.Children.Add(head);
+            if (section == StartSection)
+            {
+                var intro = Label(L.T("Wpisz zadanie w polu „Dodaj” u góry dnia i naciśnij Enter. Dzień, godziny, estymację, priorytet i kategorię rozpoznasz po zwykłych słowach – nie trzeba klikać w żadne pola. Zadanie odhaczysz paskiem po lewej, przeniesiesz przeciągnięciem, a Ctrl+K otwiera paletę ze wszystkimi poleceniami. Poniżej pełna lista; przykłady:"), 12.5, "Fg");
+                intro.Margin = new Thickness(0, 0, 0, 6);
+                p.Children.Add(intro);
+            }
             var grid = new Grid();
             grid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(250) });
             grid.ColumnDefinitions.Add(new ColumnDefinition());
@@ -108,7 +122,9 @@ public sealed class HelpWindow : DarkWindow
             }
             p.Children.Add(grid);
         }
-        Content = new ScrollViewer { Content = p, VerticalScrollBarVisibility = ScrollBarVisibility.Auto };
+        var scroll = new ScrollViewer { Content = p, VerticalScrollBarVisibility = ScrollBarVisibility.Auto };
+        Content = scroll;
+        ContentRendered += (_, _) => scroll.ScrollToTop(); // always opens at "Jak zacząć"
         PreviewKeyDown += (_, e) => { if (e.Key is Key.Escape or Key.F1) Close(); };
         Closed += (_, _) => _open = null;
     }

@@ -139,7 +139,8 @@ public sealed class ReportView : Grid
             s.Children.Add(Label(label, 11, "FgFaint"));
             stats.Children.Add(s);
         }
-        Stat($"{r.Done}/{r.Tasks}", L.T("zadań zrobionych"), accent: true);
+        // "0 z 30": the whole period's tasks, also those planned for days still to come; nothing done yet gets a calm wording
+        Stat(L.F("{0} z {1}", r.Done, r.Tasks), r.Done == 0 && r.Tasks > 0 ? L.T("jeszcze nic nie odhaczono") : L.T("zadań zrobionych"), accent: r.Done > 0);
         Stat(BoardWindow.Hours(r.DoneHours), L.F("z {0} zaplanowanych", BoardWindow.Hours(r.Hours)));
         Stat(BoardWindow.Hours(r.Meetings), L.T("spotkań"));
         if (r.Overtime > 0) Stat(BoardWindow.Hours(Math.Round(r.Overtime, 2)), L.T("nadgodzin"));
@@ -237,7 +238,7 @@ public sealed class ReportView : Grid
                 _left.Children.Add(row);
             }
         }
-        void Waiting(string caption, IEnumerable<(TaskItem Task, string What, Color Color)> rows)
+        void Waiting(string caption, IEnumerable<(TaskItem Task, string What, Color? Color)> rows)
         {
             var list = rows.ToList();
             if (list.Count == 0) return;
@@ -246,7 +247,7 @@ public sealed class ReportView : Grid
             {
                 var d = new DockPanel { Margin = new Thickness(0, 1, 0, 1) };
                 var w = Label(what, 11.5, "FgFaint");
-                w.Foreground = new SolidColorBrush(color);
+                if (color is { } c) w.Foreground = new SolidColorBrush(c); // null: the neutral faint colour (no warning)
                 w.Margin = new Thickness(10, 0, 0, 0);
                 DockPanel.SetDock(w, Dock.Right);
                 d.Children.Add(w);
@@ -258,8 +259,8 @@ public sealed class ReportView : Grid
                 _left.Children.Add(d);
             }
         }
-        Waiting(L.F("WSTRZYMANE – HOLD ({0})", r.Held.Count), r.Held.Select(x => (x.Task, L.F("czeka {0} dni · potem {1}", x.Days, TaskMarks.StateName(x.Task, x.Task.WorkState)), TaskMarks.HoldRed)));
-        Waiting(L.F("UTKNĘŁY – {0}+ DNI W JEDNYM STANIE ({1})", Insights.StuckDays, r.Stuck.Count), r.Stuck.Select(x => (x.Task, L.F("{0} dni · {1}", x.Days, TaskMarks.StateName(x.Task)), TaskMarks.StateColor(x.Task))));
+        Waiting(L.F("WSTRZYMANE – HOLD ({0})", r.Held.Count), r.Held.Select(x => (x.Task, L.F("czeka {0} dni · potem {1}", x.Days, TaskMarks.StateName(x.Task, x.Task.WorkState)), (Color?)TaskMarks.HoldRed)));
+        Waiting(L.F("DŁUGO W JEDNYM STANIE – {0}+ DNI ({1})", Insights.StuckDays, r.Stuck.Count), r.Stuck.Select(x => (x.Task, L.F("{0} dni · {1}", x.Days, TaskMarks.StateName(x.Task)), (Color?)null)));
         if (r.Ratios.Count > 0)
         {
             _left.Children.Add(Caption(L.T("ESTYMACJA A ZMIERZONY CZAS (WSZYSTKIE ZROBIONE Z LICZNIKIEM)")));
@@ -401,6 +402,8 @@ public sealed class ReportView : Grid
         var row = new DockPanel { Margin = new Thickness(0, 0, 0, 0), Background = Brushes.Transparent, MinHeight = 24 };
         // the state: a dot in its colour (green = done)
         row.Children.Add(new Border { Width = 8, Height = 8, CornerRadius = new CornerRadius(4), Background = new SolidColorBrush(TaskMarks.StateColor(t)), Margin = new Thickness(2, 0, 7, 0), VerticalAlignment = VerticalAlignment.Center, ToolTip = TaskMarks.StateName(t) });
+        if (BoardWindow.WaitsOnOthers(t)) // review / tests: in other people's hands, as on the board
+            row.Children.Add(new TextBlock { Text = "⌛", FontSize = 11, Foreground = Ui.Res("FgFaint"), Margin = new Thickness(0, 0, 5, 0), VerticalAlignment = VerticalAlignment.Center, ToolTip = L.F("{0} – czeka na innych", TaskMarks.StateName(t)) });
         var mark = PriorityMark(t);
         row.Children.Add(mark);
         var when = Label(x.Day is { } d ? d.ToString("ddd d.MM", pl) + (x.Carried ? " ↷" : "") : L.T("backlog"), 11, x.Day == null ? "AccentBrush" : "FgFaint");

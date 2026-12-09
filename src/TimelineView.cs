@@ -846,7 +846,7 @@ public sealed class TimelineView : Grid
         }
         var extra = new List<string>();
         if (t.Estimate is > 0) extra.Add(L.F("Estymacja: {0}", BoardWindow.Est(t.Estimate.Value, true)));
-        if (t.Priority != null) extra.Add(L.F("Priorytet: {0}", t.Priority));
+        if (t.Priority != null) extra.Add(L.F("Priorytet: {0}", BoardWindow.PriorityShown(t.Priority)));
         if (t.Status != null) extra.Add("Status: " + t.Status);
         if (extra.Count > 0) { var e = Line(string.Join("\n", extra)); e.Margin = new Thickness(0, 8, 0, 0); tip.Children.Add(e); }
         var hint = Line(L.T("Przeciągnij: przesuń · prawa krawędź: zmień koniec · dwuklik: pokaż w tygodniu · prawy przycisk: menu"), "FgFaint", 10.5);
@@ -1018,7 +1018,7 @@ public sealed class TimelineView : Grid
         var cats = tasks.SelectMany(t => TaskItem.Tags(t.Text, out _)).Distinct().OrderBy(c => c).ToList();
         Combo(filters, L.T("Kategoria"), S.Category, new (string?, string)[] { (null, L.T("Kategoria: wszystkie")) }.Concat(cats.Select(c => ((string?)c, store.CategoryFor(c)?.Name ?? c))), v => S.Category = v, 220);
         var prios = tasks.Select(t => t.Priority).Where(p => !string.IsNullOrEmpty(p)).Select(p => p!).Distinct(StringComparer.OrdinalIgnoreCase).OrderBy(Rank).ToList();
-        Combo(filters, L.T("Priorytet"), S.Priority, new (string?, string)[] { (null, L.T("Priorytet: wszystkie")) }.Concat(prios.Select(p => ((string?)p, p))).Append(("", L.T("bez priorytetu"))), v => S.Priority = v, 220);
+        Combo(filters, L.T("Priorytet"), S.Priority, new (string?, string)[] { (null, L.T("Priorytet: wszystkie")) }.Concat(prios.Select(p => ((string?)p, BoardWindow.PriorityShown(p)))).Append(("", L.T("bez priorytetu"))), v => S.Priority = v, 220);
         Combo(filters, L.T("Stan"), S.State, StateOptions(), v => S.State = v ?? "all", 220);
         var popupBox = new Border { Child = filters, CornerRadius = new CornerRadius(10), BorderThickness = new Thickness(1), BorderBrush = Res("Line") };
         popupBox.SetResourceReference(Border.BackgroundProperty, "MenuBg");
@@ -1084,7 +1084,7 @@ public sealed class TimelineView : Grid
         var on = new List<(string Text, Action Clear)>();
         if (S.Project != null) on.Add((L.T("Projekt") + ": " + (S.Project == "" ? L.T("bez projektu") : S.Project), () => S.Project = null));
         if (S.Category != null) on.Add((L.T("Kategoria") + ": " + (store.CategoryFor(S.Category)?.Name ?? S.Category), () => S.Category = null));
-        if (S.Priority != null) on.Add((L.T("Priorytet") + ": " + (S.Priority == "" ? L.T("bez priorytetu") : S.Priority), () => S.Priority = null));
+        if (S.Priority != null) on.Add((L.T("Priorytet") + ": " + (S.Priority == "" ? L.T("bez priorytetu") : BoardWindow.PriorityShown(S.Priority)), () => S.Priority = null));
         if (S.State != "all") on.Add((L.T("Stan") + ": " + (StateOptions().FirstOrDefault(o => o.Item1 == S.State).Item2 ?? S.State), () => S.State = "all"));
         if (_filterButton != null) _filterButton.Content = on.Count > 0 ? L.F("Filtry ({0}) ▾", on.Count) : L.T("Filtry ▾");
         foreach (var (text, clear) in on)
