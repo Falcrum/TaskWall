@@ -243,13 +243,20 @@ public partial class BoardWindow
         var right = new StackPanel { HorizontalAlignment = HorizontalAlignment.Right, VerticalAlignment = VerticalAlignment.Top, Margin = new Thickness(4, 1, 2, 0) };
         Grid.SetColumn(right, 1);
         int total = tasks.Count + archivedDone, done = tasks.Count(t => t.Done) + archivedDone;
+        var countKey = S.Layer + "|" + key;
+        bool countKnown = _shownDoneCount.TryGetValue(countKey, out var doneBefore);
+        _shownDoneCount[countKey] = done;
         if (total > 0) // the counter always sits in the corner; the hours go below it
-            right.Children.Add(new TextBlock
+        {
+            var counter = new TextBlock
             {
-                Text = $"{done}/{total}", FontSize = 10, FontWeight = FontWeights.Normal, HorizontalAlignment = HorizontalAlignment.Right,
+                FontSize = 10, FontWeight = FontWeights.Normal, HorizontalAlignment = HorizontalAlignment.Right,
                 Foreground = done == total ? Res("FgDim") : Res("FgFaint"), // plain numbers: the progress bar is the signal
                 ToolTip = L.F("Zrobione {0} z {1}", done, total) + (archivedDone > 0 ? L.F(" (w tym {0} w archiwum)", archivedDone) : ""),
-            });
+            };
+            CountUp(counter, countKnown ? Math.Min(doneBefore, total) : done, done, total); // a change: it counts to the new number
+            right.Children.Add(counter);
+        }
         bool overloaded = false;
         if (hours > 0 || meetingHours > 0)
         {
@@ -267,6 +274,7 @@ public partial class BoardWindow
                     + (!workday ? "" : "\n" + (over ? L.F("Ponad dzień pracy o {0}", Hours(hours + meetingHours - DayHours)) : L.F("Wolne: {0}", Hours(DayHours - hours - meetingHours)))),
             });
         }
+        if (isToday && !compact) right.Children.Add(ProgressLine(date)); // "12 w tyg. · 4 dni z rzędu" – its line always reserved
         header.Children.Add(right);
         if (isToday)
         {
@@ -286,6 +294,7 @@ public partial class BoardWindow
 
         // ----- progress bar (done / all, archived done included) – always there (empty without tasks), the same height
         // everywhere, so the lanes of multi-day tasks start at the same height on every day -----
+        bool justCompleted;
         {
             var track = new Grid { Height = 3, Margin = new Thickness(0, 0, 2, compact ? 3 : 6) };
             DockPanel.SetDock(track, Dock.Top);
@@ -310,9 +319,12 @@ public partial class BoardWindow
             {
                 double target = e.NewSize.Width * frac;
                 if (animate && e.PreviousSize.Width == 0)
-                    fill.BeginAnimation(WidthProperty, new DoubleAnimation(e.NewSize.Width * before, target, TimeSpan.FromMilliseconds(450)) { EasingFunction = new CubicEase() });
+                    fill.BeginAnimation(WidthProperty, new DoubleAnimation(e.NewSize.Width * before, target, TimeSpan.FromMilliseconds(520)) { EasingFunction = new QuarticEase { EasingMode = EasingMode.EaseOut } });
                 else { fill.BeginAnimation(WidthProperty, null); fill.Width = target; }
             };
+            // the day just reached 100 %: once the bar is full, a soft accent glow once (no confetti)
+            justCompleted = animate && frac >= 0.9999 && before < 0.9999;
+            if (justCompleted) CompletePulse(track, inner, 420);
             track.Children.Add(fill);
             dock.Children.Add(track);
         }
@@ -397,12 +409,12 @@ public partial class BoardWindow
         foreach (var (t, depth) in nested)
             panel.Children.Add(BuildTaskRow(t, false, compact, SpanDays(t) is { } sd ? (sd.IndexOf(key) + 1, sd.Count) : null, depth));
         var addRow = BuildAddRow(key, date, compact);
-        if (isToday && !compact && tasks.Count == 0 && spanHere.Count == 0 && _addingKey != key) // an empty today: one line of what can be typed
-            panel.Children.Add(new TextBlock
-            {
-                Text = L.T("Pusto. Wpisz np. „Raport 2h #art !!” albo przeciągnij zadanie z backlogu."), TextWrapping = TextWrapping.Wrap,
-                FontSize = Math.Max(9.5, S.FontSize - 2), Foreground = Res("FgFaint"), Opacity = 0.8, Margin = new Thickness(2, 2, 0, 2),
-            });
+        if (isToday && _addingKey != key && EmptyState(tasks.Count == 0 && spanAll.Count == 0, total > 0 && done == total && spanAll.All(x => x.t.Done || x.t.Day == key), compact) is { } empty)
+        {
+            // an empty today: a friendly word and what can be typed; everything done: a quiet "well done"
+            if (justCompleted) Anim.Enter(empty, 0, 4, 320, 500); // after the bar has filled
+            panel.Children.Add(empty);
+        }
         if (isPast && _addingKey != key) // past days: "+ dodaj zadanie" only on hover (less clutter)
         {
             addRow.Opacity = 0;
@@ -633,7 +645,7 @@ public partial class BoardWindow
         var meta = new TextBlock { FontSize = Math.Max(8, fs - 3.5), TextTrimming = TextTrimming.CharacterEllipsis, Foreground = Res("FgFaint"), Margin = new Thickness(0, 1, 0, 0), Height = MetaHeight(fs) };
         // project, categories, then the day of the run – the same order as on the task's own row
         foreach (var tag in tags) meta.Inlines.Add(new Run((tag == TaskItem.MeetingTag ? "Meeting" : tag) + "   ") { FontWeight = FontWeights.Bold, Foreground = Tx(TagColor(tag)) });
-        meta.Inlines.Add(new Run($"↷ {span.Index}/{span.Total}") { FontWeight = FontWeights.SemiBold, Foreground = Res("AccentBrush") });
+        meta.Inlines.Add(new Run($"↷ {span.Index}/{span.Total}")); // a plain fact, as quiet as the rest of the line
         if (t.Checklist is { Count: > 0 } cl) // the subtasks themselves open on the task's current day
             meta.Inlines.Add(new Run($"   ☑ {cl.Count(x => x.Done)}/{cl.Count}"));
         var lines = new StackPanel();

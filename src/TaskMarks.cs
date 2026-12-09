@@ -4,6 +4,7 @@ using System.Windows;
 using System.Windows.Controls;
 using System.Windows.Input;
 using System.Windows.Media;
+using System.Windows.Media.Animation;
 using System.Windows.Shapes;
 
 namespace TaskWall;
@@ -111,6 +112,54 @@ static class TaskMarks
         return hit;
     }
 
+    /// <summary>
+    /// A mark that just turned done: the circle springs in and its tick is drawn as a stroke; the bar's fill rises with a
+    /// spring. Nothing with animations off.
+    /// </summary>
+    public static void SpringDone(FrameworkElement mark)
+    {
+        if (!Anim.On) return;
+        var spring = new ElasticEase { Oscillations = 1, Springiness = 5, EasingMode = EasingMode.EaseOut };
+        if (FindTagged(mark, "box") is { } box) // the circle
+        {
+            var s = new ScaleTransform(0.55, 0.55);
+            box.RenderTransformOrigin = new Point(0.5, 0.5);
+            box.RenderTransform = s;
+            var a = new DoubleAnimation(0.55, 1, TimeSpan.FromMilliseconds(460)) { EasingFunction = spring };
+            s.BeginAnimation(ScaleTransform.ScaleXProperty, a);
+            s.BeginAnimation(ScaleTransform.ScaleYProperty, a);
+            if (FindTagged(mark, "fill") is Path tick) DrawStroke(tick, 120, 240);
+        }
+        else if (FindTagged(mark, "fill") is { } fill) // the bar: the fill rises from the bottom, overshoots a little
+        {
+            var s = new ScaleTransform(1, 0);
+            fill.RenderTransformOrigin = new Point(0.5, 1);
+            fill.RenderTransform = s;
+            s.BeginAnimation(ScaleTransform.ScaleYProperty, new DoubleAnimation(0, 1, TimeSpan.FromMilliseconds(520)) { EasingFunction = spring });
+        }
+    }
+
+    /// <summary>A stroke (a tick) drawn from its start to its end, after <paramref name="delayMs"/>.</summary>
+    public static void DrawStroke(Shape path, int delayMs, int ms)
+    {
+        if (!Anim.On) return;
+        // a dash as long as the whole line, pushed out of sight and slid in (dash units are the stroke's thickness)
+        const double len = 12;
+        path.StrokeDashArray = new DoubleCollection { len, len };
+        path.StrokeDashOffset = len;
+        var a = new DoubleAnimation(len, 0, TimeSpan.FromMilliseconds(ms)) { BeginTime = TimeSpan.FromMilliseconds(delayMs), EasingFunction = new CubicEase() };
+        a.Completed += (_, _) => { path.BeginAnimation(Shape.StrokeDashOffsetProperty, null); path.StrokeDashOffset = 0; path.StrokeDashArray = null; };
+        path.BeginAnimation(Shape.StrokeDashOffsetProperty, a);
+    }
+
+    static FrameworkElement? FindTagged(DependencyObject d, string tag)
+    {
+        if (d is FrameworkElement f && Equals(f.Tag, tag)) return f;
+        if (d is Panel p) foreach (UIElement c in p.Children) if (FindTagged(c, tag) is { } r) return r;
+        if (d is Decorator { Child: { } ch }) return FindTagged(ch, tag);
+        return null;
+    }
+
     /// <summary>The round icon (Settings → Wygląd): its diameter.</summary>
     public const double CircleSize = 12;
 
@@ -126,7 +175,7 @@ static class TaskMarks
     {
         double d = CircleSize, mid = d / 2;
         // by the first line of text (rows, blocks); in the middle of a one-line bar (the timeline)
-        var box = new Grid { Width = d, Height = d, HorizontalAlignment = HorizontalAlignment.Left, VerticalAlignment = middle ? VerticalAlignment.Center : VerticalAlignment.Top, Margin = new Thickness(0, middle ? 0 : 2.5, 0, 0) };
+        var box = new Grid { Tag = "box", Width = d, Height = d, HorizontalAlignment = HorizontalAlignment.Left, VerticalAlignment = middle ? VerticalAlignment.Center : VerticalAlignment.Top, Margin = new Thickness(0, middle ? 0 : 2.5, 0, 0) };
         var brush = new SolidColorBrush(c);
         var ring = new Ellipse { Stroke = brush, StrokeThickness = 1.4 };
         if (dashed) ring.StrokeDashArray = new DoubleCollection { 1.6, 1.4 };
