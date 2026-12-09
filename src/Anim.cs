@@ -90,6 +90,9 @@ static class Anim
         void Rest()
         {
             el.BeginAnimation(UIElement.OpacityProperty, null);
+            // the view hosts have no designed opacity: a fade of another helper (Enter sets 0 and restores it only when its own
+            // fade completes) cut off here must not leave the view blank or dimmed
+            el.ClearValue(UIElement.OpacityProperty);
             if (el.RenderTransform is TranslateTransform rt) { rt.BeginAnimation(TranslateTransform.XProperty, null); rt.X = 0; }
             el.RenderTransform = Transform.Identity;
             el.ClearValue(TextOptions.TextHintingModeProperty);
