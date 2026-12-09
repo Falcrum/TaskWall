@@ -564,6 +564,10 @@ public partial class App : Application
         Resources["AccentBrush"] = new SolidColorBrush(accent);
         Resources["AccentSoft"] = new SolidColorBrush(Color.FromArgb(0x38, accent.R, accent.G, accent.B));
         byte a = (byte)Math.Clamp(Settings.TintOpacity * 255, Settings.Blur ? 0 : 40, 255);
+        // text readable on the glass: over a bright wallpaper (a dark one on the light theme) the tint gets denser and the dim
+        // text stronger, as much as needed (src/Th.cs) – blurred or not (without blur the sharp wallpaper shows through, the
+        // worst case); with nothing showing through, the theme's own colours
+        a = Th.Readable(Resources, a, !Settings.Opaque ? _surfaceTint : null);
         // no transparency at all: a solid surface in the wallpaper's hue (like the dialogs), nothing shows through
         Resources["GlassTint"] = new SolidColorBrush(!Settings.Opaque ? Th.Glass(a)
             : _surfaceTint is { } st && !Th.Studio ? (Th.Light ? Wallpaper.Surface(st, 0.95, 0.05) : Wallpaper.Surface(st, 0.095, 0.28)) : Th.Glass(255));
