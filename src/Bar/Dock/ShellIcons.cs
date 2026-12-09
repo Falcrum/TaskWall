@@ -155,37 +155,63 @@ static class ShellIcons
         catch { return null; }
     }
 
-    /// <summary>Starts the program (a new window): the file with its arguments, or a Store app by its id.</summary>
-    public static void Launch(string? exe, string? args, string? appId, bool admin = false)
+    /// <summary>
+    /// Starts the program (a new window): the file with its arguments, or a Store app by its id. Returns whether something was
+    /// started and how (for the dock's journal) – a pinned file that is gone and no app id used to start nothing without a word.
+    /// </summary>
+    public static (bool Ok, string How) Launch(string? exe, string? args, string? appId, bool admin = false)
     {
         try
         {
             // a Store program by its package's app id (its file in WindowsApps started directly runs without the package's identity,
             // and the path is gone after the next update); the file only to run it as administrator
             if (!admin && PackagedApps.IsPackaged(exe) && PackagedApps.IsPackageAppId(appId))
+            {
                 Process.Start(new ProcessStartInfo("explorer.exe", @"shell:AppsFolder\" + appId) { UseShellExecute = true });
-            else if (HasExe(exe))
+                return (true, "started by its app id");
+            }
+            if (HasExe(exe))
+            {
                 Process.Start(new ProcessStartInfo(exe!, args ?? "") { UseShellExecute = true, WorkingDirectory = Path.GetDirectoryName(exe) ?? "", Verb = admin ? "runas" : "" });
-            else if (!string.IsNullOrEmpty(appId))
+                return (true, "started " + Path.GetFileName(exe) + (admin ? " as administrator" : ""));
+            }
+            if (!string.IsNullOrEmpty(appId))
+            {
                 Process.Start(new ProcessStartInfo("explorer.exe", @"shell:AppsFolder\" + appId) { UseShellExecute = true }); // a Store app can't be elevated: started normally
+                return (true, "started by its app id");
+            }
+            var why = string.IsNullOrEmpty(exe) ? "nothing to start: no file and no app id" : "nothing to start: the file is gone (" + Path.GetFileName(exe) + ")";
+            Log.Error("dock launch: " + why);
+            return (false, why);
         }
-        catch (System.ComponentModel.Win32Exception ex) when (ex.NativeErrorCode == 1223) { } // the UAC prompt cancelled: not an error
-        catch (Exception ex) { Log.Error("dock launch " + (exe ?? appId), ex); }
+        catch (System.ComponentModel.Win32Exception ex) when (ex.NativeErrorCode == 1223) { return (false, "the administrator prompt was cancelled"); } // not an error
+        catch (Exception ex)
+        {
+            Log.Error("dock launch " + (exe ?? appId), ex);
+            return (false, ex.GetType().Name + ": " + ex.Message);
+        }
     }
 
     static bool HasExe(string? exe) =>
         !string.IsNullOrEmpty(exe) && File.Exists(exe) && !exe.EndsWith("ApplicationFrameHost.exe", StringComparison.OrdinalIgnoreCase);
 
     /// <summary>Opens the dropped files with the program: its file gets them as quoted arguments, a Store app has each opened by the shell's default handler.</summary>
-    public static void OpenFiles(string? exe, string? appId, string[] files)
+    public static (bool Ok, string How) OpenFiles(string? exe, string? appId, string[] files)
     {
         try
         {
             if (HasExe(exe))
+            {
                 Process.Start(new ProcessStartInfo(exe!, string.Join(" ", files.Select(f => "\"" + f + "\""))) { UseShellExecute = true, WorkingDirectory = Path.GetDirectoryName(exe) ?? "" });
-            else
-                foreach (var f in files) Process.Start(new ProcessStartInfo(f) { UseShellExecute = true });
+                return (true, "given to " + Path.GetFileName(exe));
+            }
+            foreach (var f in files) Process.Start(new ProcessStartInfo(f) { UseShellExecute = true });
+            return (true, "opened by their default programs");
         }
-        catch (Exception ex) { Log.Error("dock open files " + (exe ?? appId), ex); }
+        catch (Exception ex)
+        {
+            Log.Error("dock open files " + (exe ?? appId), ex);
+            return (false, ex.GetType().Name + ": " + ex.Message);
+        }
     }
 }

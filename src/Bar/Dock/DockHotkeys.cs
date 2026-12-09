@@ -45,8 +45,16 @@ static class DockHotkeys
         using var p = Process.GetCurrentProcess();
         using var m = p.MainModule;
         _hook = SetWindowsHookEx(WH_KEYBOARD_LL, _proc, GetModuleHandle(m?.ModuleName), 0);
-        if (_hook == IntPtr.Zero) _proc = null;
+        if (_hook == IntPtr.Zero)
+        {
+            _proc = null;
+            Log.Error($"dock Win+1…9: the keyboard hook was refused (error {Marshal.GetLastWin32Error()})");
+            DockJournal.Note("Win+1…9: the keyboard hook was refused");
+        }
     }
+
+    /// <summary>An error in the hook is noted once (it runs at every key – a broken one would fill the log).</summary>
+    static bool _errorNoted;
 
     /// <summary>Unhooks the keyboard.</summary>
     public static void Stop()
@@ -96,7 +104,10 @@ static class DockHotkeys
                 }
             }
         }
-        catch { }
+        catch (Exception ex)
+        {
+            if (!_errorNoted) { _errorNoted = true; Log.Error("dock Win+1…9 hook", ex); }
+        }
         return CallNextHookEx(_hook, code, wParam, lParam);
     }
 }

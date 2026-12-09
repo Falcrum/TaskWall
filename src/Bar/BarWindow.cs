@@ -238,6 +238,8 @@ public sealed class BarWindow : GlassWindow
             m.Items.Add(new Separator());
             Item(L.T("Ustawienia paska…"), () => App.Instance.ShowSettings("bar"));
             Item(L.T("Menedżer zadań"), () => GlassWindow.OpenUrl("taskmgr.exe"));
+            // the dock's journal as a report on the clipboard: for when a click on an icon once more brought nothing up
+            Item(L.T("Diagnostyka docka…"), () => DockJournal.CopyReport(_sectors));
             m.Items.Add(new Separator());
             Item(L.T("Ustawienia TaskWall…"), () => App.Instance.ShowSettings());
             m.IsOpen = true;
@@ -262,6 +264,7 @@ public sealed class BarWindow : GlassWindow
             _network?.Detach();
             _volumeButton?.Detach();
             _dock?.Detach();
+            _fullscreenCheck?.Stop();
             if (IsMain) DockHotkeys.Stop();
             CloseTray();
             _calendar.Close();
@@ -405,13 +408,28 @@ public sealed class BarWindow : GlassWindow
             {
                 // Explorer restarted ("TaskbarCreated"): it forgot this bar, and a new taskbar is on screen – all again
                 if (msg == (int)TaskbarCreated)
-                    Dispatcher.BeginInvoke(() => { _appBar?.Forget(); if (IsMain) WindowsTaskbar.Rehide(); /* once, not per monitor */ _shellHooked = RegisterShellHookWindow(Hwnd); Moved?.Invoke(); }, DispatcherPriority.Background);
+                    Dispatcher.BeginInvoke(() =>
+                    {
+                        if (IsMain) DockJournal.Note("Explorer restarted: the bar registered again");
+                        _appBar?.Forget();
+                        if (IsMain) WindowsTaskbar.Rehide(); // once, not per monitor
+                        // the shell's messages again (once: a second registration of the same window is not wanted)
+                        if (_shellHooked) DeregisterShellHookWindow(Hwnd);
+                        _shellHooked = RegisterShellHookWindow(Hwnd);
+                        if (!_shellHooked) Log.Error("bar: RegisterShellHookWindow refused after Explorer restarted");
+                        Moved?.Invoke();
+                        _dock?.Refresh(); // the windows read afresh (the new taskbar, programs that restarted with Explorer)
+                    }, DispatcherPriority.Background);
                 // windows created, gone, activated, flashing: the dock follows (no polling)
                 else if (msg == (int)ShellHook && _dock != null)
-                    _dock.OnShell(w.ToInt32() & 0xFFFF, l);
+                {
+                    try { _dock.OnShell(w.ToInt32() & 0xFFFF, l); }
+                    catch (Exception ex) { Log.Error("dock shell message", ex); }
+                }
                 return IntPtr.Zero;
             });
             _shellHooked = RegisterShellHookWindow(Hwnd);
+            if (!_shellHooked) Log.Error("bar: RegisterShellHookWindow refused – the dock hears no windows opened or closed, only the one in front changing");
             _appBar = new AppBar(Hwnd);
             _appBar.PositionChanged += () => Dispatcher.BeginInvoke(() => Moved?.Invoke(), DispatcherPriority.Background);
             _appBar.FullscreenChanged += full => Dispatcher.BeginInvoke(() => Pause("fullscreen", full));
@@ -459,7 +477,9 @@ public sealed class BarWindow : GlassWindow
     /// </summary>
     public void Pause(string reason, bool on)
     {
-        if (on) _pauses.Add(reason); else _pauses.Remove(reason);
+        bool changed = on ? _pauses.Add(reason) : _pauses.Remove(reason);
+        if (changed) DockJournal.Note($"bar{(IsMain ? "" : " (another monitor)")}: {reason} {(on ? "on – hidden" : "off")}");
+        if (reason == "fullscreen") WatchFullscreen(on);
         bool paused = _pauses.Count > 0;
         if (paused == Paused) return;
         Paused = paused;
@@ -478,6 +498,69 @@ public sealed class BarWindow : GlassWindow
             _weather.Update();
             _meters?.Build(false, true);
         }
+    }
+
+    // ---------- the full-screen program gone without a word ----------
+
+    DispatcherTimer? _fullscreenCheck;
+    int _fullscreenGone;
+
+    [StructLayout(LayoutKind.Sequential)]
+    struct MONITORINFO { public int cbSize; public Native.RECT rcMonitor, rcWork; public uint dwFlags; }
+    [DllImport("user32.dll")] static extern bool GetMonitorInfo(IntPtr hmon, ref MONITORINFO info);
+    delegate bool EnumProc(IntPtr h, IntPtr l);
+    [DllImport("user32.dll")] static extern bool EnumWindows(EnumProc proc, IntPtr l);
+
+    /// <summary>
+    /// While hidden for a full-screen program: every 2 s a look whether one still covers the bar's monitor. Windows' notice that it
+    /// went away (ABN_FULLSCREENAPP off) sometimes never comes – a game closed while another window took over, a film left full screen
+    /// on the other monitor – and the bar stayed hidden until TaskWall was restarted. Two looks in a row with nothing covering the
+    /// monitor: the bar comes back.
+    /// </summary>
+    void WatchFullscreen(bool on)
+    {
+        if (!on) { _fullscreenCheck?.Stop(); return; }
+        _fullscreenGone = 0;
+        if (_fullscreenCheck == null)
+        {
+            _fullscreenCheck = new DispatcherTimer { Interval = TimeSpan.FromSeconds(2) };
+            _fullscreenCheck.Tick += (_, _) =>
+            {
+                if (!_pauses.Contains("fullscreen")) { _fullscreenCheck.Stop(); return; }
+                try
+                {
+                    if (AnyFullscreen()) { _fullscreenGone = 0; return; }
+                    if (++_fullscreenGone < 2) return;
+                    DockJournal.Note("bar: no full-screen window any more, but Windows didn't say so – shown again");
+                    Log.Error("bar: the full-screen notice never ended – no window covers the monitor any more; the bar shown again");
+                    Pause("fullscreen", false);
+                }
+                catch (Exception ex) { _fullscreenCheck.Stop(); Log.Error("bar full-screen check", ex); }
+            };
+        }
+        _fullscreenCheck.Stop();
+        _fullscreenCheck.Start();
+    }
+
+    /// <summary>A visible window (not minimised, not on another desktop, not the desktop or a taskbar, not TaskWall's) covers the bar's whole monitor.</summary>
+    bool AnyFullscreen()
+    {
+        if (MonitorHandle == IntPtr.Zero) return true; // not known: as Windows said
+        var mi = new MONITORINFO { cbSize = Marshal.SizeOf<MONITORINFO>() };
+        if (!GetMonitorInfo(MonitorHandle, ref mi)) return true;
+        var mon = new PxRect(mi.rcMonitor.Left, mi.rcMonitor.Top, mi.rcMonitor.Right - mi.rcMonitor.Left, mi.rcMonitor.Bottom - mi.rcMonitor.Top);
+        uint me = (uint)Environment.ProcessId;
+        bool found = false;
+        EnumWindows((h, _) =>
+        {
+            if (!Native.IsWindowVisible(h) || TaskList.IsIconic(h) || TaskList.Cloaked(h)) return true;
+            if (!Native.GetWindowRect(h, out var r)) return true;
+            Native.GetWindowThreadProcessId(h, out var pid);
+            var rect = new PxRect(r.Left, r.Top, r.Right - r.Left, r.Bottom - r.Top);
+            if (Fullscreen.Covers(rect, mon, Native.ClassName(h), pid == me)) { found = true; return false; }
+            return true;
+        }, IntPtr.Zero);
+        return found;
     }
 
     // ---------- Start ----------

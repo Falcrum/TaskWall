@@ -41,16 +41,40 @@ static class WindowActions
         if (!TaskList.IsIconic(h)) return;
         var wp = new WINDOWPLACEMENT { length = Marshal.SizeOf<WINDOWPLACEMENT>() };
         bool max = GetWindowPlacement(h, ref wp) && (wp.flags & WPF_RESTORETOMAXIMIZED) != 0;
-        Native.ShowWindow(h, max ? SW_SHOWMAXIMIZED : SW_RESTORE);
+        Show(h, max ? SW_SHOWMAXIMIZED : SW_RESTORE);
     }
 
-    static bool InFront(IntPtr h)
+    [DllImport("user32.dll")] static extern bool ShowWindowAsync(IntPtr h, int cmd);
+    [DllImport("user32.dll")] static extern bool IsHungAppWindow(IntPtr h);
+    [DllImport("user32.dll")] static extern IntPtr GetAncestor(IntPtr h, uint flags);
+
+    /// <summary>
+    /// ShowWindow waits for the window's own thread: on a window that doesn't respond it froze the whole bar (and every later
+    /// click on the dock). Such a window is only told (ShowWindowAsync) – Windows' ghost window answers for it.
+    /// </summary>
+    static void Show(IntPtr h, int cmd)
+    {
+        if (IsHungAppWindow(h)) ShowWindowAsync(h, cmd);
+        else Native.ShowWindow(h, cmd);
+    }
+
+    /// <summary>The window in front is <paramref name="h"/> or a window it owns (a "save?" box, a tool window of the program).</summary>
+    public static bool InFront(IntPtr h)
     {
         var fg = Native.GetForegroundWindow();
         if (fg == h) return true;
         // a dialog the window owns came up with it (a program that shows its "save?" box): that is the program in front too
-        return fg != IntPtr.Zero && Native.GetWindow(fg, 4 /* GW_OWNER */) == h;
+        return fg != IntPtr.Zero && (Native.GetWindow(fg, 4 /* GW_OWNER */) == h || GetAncestor(fg, 3 /* GA_ROOTOWNER */) == h);
     }
+
+    /// <summary>The window still exists (the dock's list is read again only after a moment).</summary>
+    public static bool Alive(IntPtr h) => h != IntPtr.Zero && IsWindow(h);
+
+    /// <summary>The window is up: in front (or its dialog is) and not minimised.</summary>
+    public static bool IsUp(IntPtr h) => IsWindow(h) && InFront(h) && !TaskList.IsIconic(h);
+
+    /// <summary>The window that owns <paramref name="h"/> at the top (itself when it has no owner): a dialog's program window.</summary>
+    public static IntPtr RootOwner(IntPtr h) => h == IntPtr.Zero ? h : GetAncestor(h, 3 /* GA_ROOTOWNER */) is var r && r != IntPtr.Zero ? r : h;
 
     /// <summary>
     /// Up and in front, as it was before it was minimised (maximised again when it was). Windows refuses the foreground to a
@@ -58,41 +82,37 @@ static class WindowActions
     /// released Alt (which lifts the lock, the trick Alt+Tab itself relies on), then the input of the window in front borrowed
     /// for a moment, and at last SwitchToThisWindow (what Alt+Tab calls – it also reaches an elevated program's window, which
     /// refuses SetForegroundWindow from a program that isn't elevated, and a window on another virtual desktop). When even that
-    /// didn't bring it up, a line in the log says why (the window, its state, what was in front).
+    /// didn't bring it up, the dock's journal notes it (<see cref="DockJournal"/>, checked a moment later). Returns the way it took.
     /// </summary>
-    public static void Activate(IntPtr h)
+    public static string Activate(IntPtr h)
     {
-        if (h == IntPtr.Zero || !IsWindow(h)) return;
+        if (h == IntPtr.Zero || !IsWindow(h)) return "window gone";
         Unminimize(h);
         // on another virtual desktop (cloaked): only the switcher's own call moves there
-        if (TaskList.Cloaked(h)) { SwitchToThisWindow(h, true); CheckLater(h, "cloaked"); return; }
-        if (SetForegroundWindow(h) && InFront(h)) return;
+        if (TaskList.Cloaked(h)) { SwitchToThisWindow(h, true); return "other desktop: SwitchToThisWindow"; }
+        // in front but still minimised (a restore refused – an elevated program's window) is not up: the next ways restore it
+        if (SetForegroundWindow(h) && IsUp(h)) return "SetForegroundWindow";
         keybd_event(0x12 /* VK_MENU */, 0, 0x2 /* KEYUP */, UIntPtr.Zero);
-        if (SetForegroundWindow(h) && InFront(h)) return;
+        if (SetForegroundWindow(h) && IsUp(h)) return "Alt released";
         var fg = Native.GetForegroundWindow();
         uint fgThread = Native.GetWindowThreadProcessId(fg, out _), me = GetCurrentThreadId();
         bool attached = fgThread != 0 && fgThread != me && AttachThreadInput(me, fgThread, true);
         try { BringWindowToTop(h); SetForegroundWindow(h); }
         finally { if (attached) AttachThreadInput(me, fgThread, false); }
-        if (InFront(h)) return;
+        if (IsUp(h)) return attached ? "input borrowed" : "BringWindowToTop";
         // an elevated window (UIPI: SetForegroundWindow and ShowWindow from here are refused), or the lock still on
         SwitchToThisWindow(h, true);
-        CheckLater(h, "fallbacks");
+        return "SwitchToThisWindow";
     }
 
-    /// <summary>SwitchToThisWindow works asynchronously: a moment later, still not in front means it failed – noted in the log for diagnosis.</summary>
-    static void CheckLater(IntPtr h, string path)
+    /// <summary>The last resort once more (the check a moment later found the window still not up): what Alt+Tab calls, which also restores it.</summary>
+    public static string Retry(IntPtr h)
     {
-        var t = new System.Windows.Threading.DispatcherTimer { Interval = TimeSpan.FromMilliseconds(400) };
-        t.Tick += (_, _) =>
-        {
-            t.Stop();
-            if (!IsWindow(h) || InFront(h)) return;
-            var fg = Native.GetForegroundWindow();
-            Native.GetWindowThreadProcessId(h, out var pid);
-            Log.Error($"dock activate: {path} – window {h} \"{TaskList.Title(h)}\" ({TaskList.ExeOf(pid) ?? "pid " + pid}) iconic={TaskList.IsIconic(h)} cloaked={TaskList.Cloaked(h)}; in front {fg} \"{TaskList.Title(fg)}\" ({Native.ClassName(fg)})");
-        };
-        t.Start();
+        if (!IsWindow(h)) return "window gone";
+        keybd_event(0x12 /* VK_MENU */, 0, 0x2 /* KEYUP */, UIntPtr.Zero);
+        SwitchToThisWindow(h, true);
+        if (!TaskList.Cloaked(h)) SetForegroundWindow(h);
+        return "retry: SwitchToThisWindow";
     }
 
     /// <summary>Of these windows, the one highest in the Z order (the one used last).</summary>
@@ -104,7 +124,8 @@ static class WindowActions
         return windows.First();
     }
 
-    public static void Minimize(IntPtr h) => Native.ShowWindow(h, SW_MINIMIZE);
+    /// <summary>Down: only told (ShowWindowAsync) – a program busy or not responding must not hold the bar up while it minimises.</summary>
+    public static void Minimize(IntPtr h) => ShowWindowAsync(h, SW_MINIMIZE);
 
     /// <summary>Asks the window to close (it may ask to save first).</summary>
     public static void Close(IntPtr h) => PostMessage(h, 0x0010 /* WM_CLOSE */, IntPtr.Zero, IntPtr.Zero);
@@ -206,17 +227,36 @@ sealed class DockView : Canvas
     /// The bar's own passing windows – any monitor's bar, its panels (a stack's island, the calendar, the search) and the window
     /// previews: taking the front for a click on them is not a program coming in front.
     /// </summary>
-    static bool Passing(IntPtr hwnd) =>
+    internal static bool Passing(IntPtr hwnd) =>
         BarWindow.IsBar(hwnd) || System.Windows.Interop.HwndSource.FromHwnd(hwnd)?.RootVisual is BarPanel or WindowPreview;
 
     /// <summary>What the click's toggle compares with: the window in front, or the one in front before when nothing or the bar's own (passing) window is.</summary>
     IntPtr PressFront(IntPtr fg) => fg == IntPtr.Zero || Passing(fg) ? _realFront : fg;
+    /// <summary>The window really in front at the press (for the journal: the bar itself when the click activated it).</summary>
+    IntPtr _fgRealAtPress;
+    /// <summary>When the icon was pressed: a short move right after it is a click made while gliding, not a drag (<see cref="DockGesture"/>).</summary>
+    long _pressTime;
+
+    /// <summary>The toggle's front noted for a press (the mouse or Win+n).</summary>
+    void NotePress()
+    {
+        _fgRealAtPress = Native.GetForegroundWindow();
+        _fgAtPress = PressFront(_fgRealAtPress);
+    }
+
+    /// <summary>A line in the dock's journal for what <paramref name="e"/> is about to do.</summary>
+    DockAction Journal(string source, Entry e, string decision) =>
+        DockJournal.Begin(source, e.Name, e.Windows.Count, decision, _fgRealAtPress, _fgAtPress);
     /// <summary>The magnifier at the dock's start (the search's field opens over it); it grows with the icons.</summary>
     public const string SearchKey = "::search";
     /// <summary>The stack the dragged icon is over: dropped there, the program goes into it.</summary>
     Entry? _dropTarget;
     Entry? _pressed, _dragging;
     Point _pressAt;
+    /// <summary>The dock lets go of the mouse itself (the button released): that loss of the capture is no news.</summary>
+    bool _releasing;
+    /// <summary>The program whose previews show (the pointer leaves the icon for them, so the hovered one is gone by the pick).</summary>
+    string _previewName = "";
     readonly DispatcherTimer _refresh = new() { Interval = TimeSpan.FromMilliseconds(120) };
     readonly DispatcherTimer _thinCheck = new() { Interval = TimeSpan.FromMilliseconds(200) };
     readonly DispatcherTimer _hoverPreview = new() { Interval = TimeSpan.FromMilliseconds(700) }; // the name shows at once, the previews when the pointer stays
@@ -249,15 +289,27 @@ sealed class DockView : Canvas
         _hungCheck.Start();
         _hoverPreview.Tick += (_, _) => { _hoverPreview.Stop(); if (_hovered is { Windows.Count: > 0 } h && _dragging == null) ShowPreview(h); };
         _hidePreview.Tick += (_, _) => { _hidePreview.Stop(); if (!IsMouseOver && !_preview.IsMouseOver) _preview.Dismiss(); };
-        _preview.Picked += h => { _preview.Dismiss(); WindowActions.Activate(h); };
+        _preview.Picked += h =>
+        {
+            var name = _previewName;
+            _preview.Dismiss();
+            var fg = Native.GetForegroundWindow();
+            DockJournal.Up(DockJournal.Begin("preview tile", name, 1, "up", fg, fg), h);
+        };
         _preview.PickedAll += () =>
         {
             var shown = _preview.Shown.Select(t => t.Hwnd).ToList();
+            var name = _previewName;
             _preview.Dismiss();
             if (shown.Count == 0) return;
             var top = WindowActions.Topmost(shown);
-            foreach (var w in shown.Where(w => w != top)) { WindowActions.Unminimize(w); WindowActions.Activate(w); }
-            WindowActions.Activate(top); // the one used last ends on top
+            foreach (var w in shown.Where(w => w != top))
+            {
+                try { WindowActions.Activate(w); }
+                catch (Exception ex) { Log.Error("dock all windows", ex); }
+            }
+            var fg = Native.GetForegroundWindow();
+            DockJournal.Up(DockJournal.Begin("preview: all windows", name, shown.Count, "all up", fg, fg), top); // the one used last ends on top
         };
         _preview.CloseRequested += h => { WindowActions.Close(h); ScheduleRefresh(); _preview.Dismiss(); };
         _preview.MouseLeave += (_, _) => { _hidePreview.Stop(); _hidePreview.Start(); };
@@ -340,23 +392,37 @@ sealed class DockView : Canvas
     void OnWinEvent(IntPtr hook, uint evt, IntPtr hwnd, int idObject, int idChild, uint thread, uint time)
     {
         if (idObject != 0 || hwnd == IntPtr.Zero) return; // the window itself, not its caret or scroll bars
-        if (evt == 0x0003)
+        // called from Windows' own code: an exception passing out of here would end TaskWall – noted and dropped instead
+        try
         {
-            Native.GetWindowThreadProcessId(hwnd, out var pid);
-            if (pid == (uint)Environment.ProcessId)
-            {
-                if (!Passing(hwnd)) _realFront = hwnd; // the board, a dialog: in front; a bar, an island or a preview taking a click: not
-                return;
-            }
-            _realFront = hwnd;
-            Activated(hwnd);
-            WatchMoves(hwnd);
+            if (evt == 0x0003) FrontCame(hwnd);
+            // moved (by hand, or Win+Shift+arrow: a location change of the window in front) onto this monitor or off it: read again
+            else if (OwnOnly && (evt == 0x000B || hwnd == _front) && (BarWindow.MonitorOf(hwnd) == _bar.MonitorHandle) != Listed(hwnd)
+                     && _allTasks.Any(t => t.Hwnd == hwnd))
+                ScheduleRefresh();
+            if (S.DockThin) { _thinCheck.Stop(); _thinCheck.Start(); }
         }
-        // moved (by hand, or Win+Shift+arrow: a location change of the window in front) onto this monitor or off it: read again
-        else if (OwnOnly && (evt == 0x000B || hwnd == _front) && (BarWindow.MonitorOf(hwnd) == _bar.MonitorHandle) != Listed(hwnd)
-                 && _allTasks.Any(t => t.Hwnd == hwnd))
-            ScheduleRefresh();
-        if (S.DockThin) { _thinCheck.Stop(); _thinCheck.Start(); }
+        catch (Exception ex) { Log.Error("dock window event", ex); }
+    }
+
+    /// <summary>
+    /// A window came in front (the WinEvent hook – it hears every change, in order, TaskWall's own windows too). TaskWall's board or
+    /// a dialog is in front like any program (no icon lit); the bar, an island or a preview taking a click is not – the toggle still
+    /// judges by the window before it (<see cref="_realFront"/>).
+    /// </summary>
+    void FrontCame(IntPtr hwnd)
+    {
+        Native.GetWindowThreadProcessId(hwnd, out var pid);
+        if (pid == (uint)Environment.ProcessId)
+        {
+            if (Passing(hwnd)) return;
+            _realFront = hwnd;
+            if (_front != hwnd) { _front = hwnd; UpdateMarks(); }
+            return;
+        }
+        _realFront = hwnd;
+        Activated(hwnd);
+        WatchMoves(hwnd);
     }
 
     /// <summary>The window has its place in this dock's row.</summary>
@@ -396,7 +462,14 @@ sealed class DockView : Canvas
                 UpdateMarks();
                 break;
             case 4 or 0x8004: // activated
-                Activated(hwnd);
+                // the WinEvent hook hears the same change and is the one that counts: the shell's message comes by another way and
+                // could arrive after a newer change (it set a window in front that no longer was), or name none (0) – taken only
+                // when it still is the window in front, and never one of TaskWall's own
+                if (hwnd != IntPtr.Zero && hwnd == Native.GetForegroundWindow())
+                {
+                    Native.GetWindowThreadProcessId(hwnd, out var pid);
+                    if (pid != (uint)Environment.ProcessId && hwnd != _front) FrontCame(hwnd);
+                }
                 break;
             case 1 or 2 or 6: // created, gone, renamed
                 ScheduleRefresh();
@@ -415,7 +488,8 @@ sealed class DockView : Canvas
     public void Pause(bool paused)
     {
         _paused = paused;
-        if (paused) { _preview.Dismiss(); Unhook(); _hungCheck.Stop(); FlushLeaving(); }
+        // hidden: no timer of the dock left running (the hover's, the reading's, the thin check's), no press left half done
+        if (paused) { _preview.Dismiss(); Unhook(); foreach (var t in new[] { _hungCheck, _hoverPreview, _hidePreview, _refresh, _thinCheck }) t.Stop(); if (_dragging != null) DropDragged(); _pressed = null; FlushLeaving(); }
         else { Refresh(); CheckThin(); _hungCheck.Start(); }
     }
 
@@ -743,31 +817,68 @@ sealed class DockView : Canvas
         // a stack opens its island when the pointer rests on it (Ustawienia → Dock), and closes when the pointer leaves it and the island
         e.Visual.MouseEnter += (_, _) => { if (e.Pin?.Items != null) StackIsland.HoverEnter(e.Pin, e.Visual, _bar, this); };
         e.Visual.MouseLeave += (_, _) => StackIsland.HoverLeave();
-        e.Visual.MouseLeftButtonDown += (_, ev) => { var fg = Native.GetForegroundWindow(); _fgAtPress = PressFront(fg); _pressed = e; _pressAt = ev.GetPosition(this); e.Visual.CaptureMouse(); ev.Handled = true; };
+        e.Visual.MouseLeftButtonDown += (_, ev) =>
+        {
+            NotePress();
+            _pressed = e;
+            _pressAt = ev.GetPosition(this);
+            _pressTime = Now;
+            _releasing = false;
+            if (!e.Visual.CaptureMouse()) DockJournal.Note($"press on «{e.Name}»: the mouse could not be captured");
+            ev.Handled = true;
+        };
         e.Visual.MouseLeftButtonUp += (_, ev) =>
         {
             ev.Handled = true;
             var pressed = _pressed;
             _pressed = null;
-            bool dragged = _dragging != null;
-            if (dragged) Drop();
+            bool dragged = _dragging != null, changed = false;
+            if (dragged) changed = DropDragged();
+            _releasing = true;
             e.Visual.ReleaseMouseCapture();
-            if (dragged || pressed != e) return;
+            _releasing = false;
+            if (pressed != e)
+            {
+                DockJournal.Note(pressed == null ? $"release on «{e.Name}» without its press – no click" : $"pressed «{pressed.Name}», released on «{e.Name}» – no click");
+                return;
+            }
+            var at = ev.GetPosition(this);
+            if (dragged)
+            {
+                // a drag that changed nothing, let go a short way off and soon: a click made while the pointer still moved
+                if (!DockGesture.DragIsClick(changed, at.X - _pressAt.X, Now - _pressTime))
+                {
+                    if (!changed) DockJournal.Note($"«{e.Name}» dragged {Math.Abs(at.X - _pressAt.X):0} px (a drag) – no click");
+                    return;
+                }
+            }
             // Shift: a new window; Ctrl+Shift: as administrator (programs only – not a stack or the search)
             var mods = Keyboard.Modifiers;
             if ((mods & ModifierKeys.Shift) != 0 && e.Pin?.Items == null && e.Key != SearchKey)
             {
                 _preview.Dismiss();
-                var w0 = e.Windows.FirstOrDefault();
-                if ((mods & ModifierKeys.Control) != 0) ShellIcons.Launch(e.Pin?.Exe ?? w0?.Exe, e.Pin?.Args, e.Pin?.AppId ?? w0?.AppId, admin: true);
-                else Launch(e);
+                bool admin = (mods & ModifierKeys.Control) != 0;
+                Launch(e, admin ? "Ctrl+Shift+click" : "Shift+click", admin);
                 return;
             }
-            Click(e);
+            Click(e, dragged ? "click (moved)" : "click");
         };
-        // the capture taken away (a preview, a menu, another window): the press and any drag end there – no icon left sliding
-        e.Visual.LostMouseCapture += (_, _) => { _pressed = null; if (_dragging != null) Drop(); };
-        e.Visual.MouseUp += (_, ev) => { if (ev.ChangedButton == MouseButton.Middle && e.Pin?.Items == null && e.Key != SearchKey) { ev.Handled = true; Launch(e); } };
+        // the capture taken away by something else (a menu, another window): a drag ends there – no icon left sliding; a press with
+        // the button still down stays, so letting go over the icon is still its click (OnMove forgets it once the button is up)
+        e.Visual.LostMouseCapture += (_, _) =>
+        {
+            if (_releasing) return;
+            if (_pressed == e) DockJournal.Note($"«{e.Name}»: the mouse capture was taken during the press");
+            if (_dragging != null) DropDragged();
+            if (Mouse.LeftButton != MouseButtonState.Pressed) _pressed = null;
+        };
+        e.Visual.MouseUp += (_, ev) =>
+        {
+            if (ev.ChangedButton != MouseButton.Middle || e.Pin?.Items != null || e.Key == SearchKey) return;
+            ev.Handled = true;
+            NotePress();
+            Launch(e, "middle click");
+        };
         e.Visual.MouseRightButtonUp += (_, ev) => { ev.Handled = true; Menu(e); };
         // files dragged in from Explorer (the dock's own reordering uses the mouse capture, not OLE drag): a program opens them
         bool CanTake(DragEventArgs ev) => e.Key != SearchKey && e.Pin?.Items == null && ev.Data.GetDataPresent(DataFormats.FileDrop);
@@ -791,7 +902,13 @@ sealed class DockView : Canvas
             ev.Handled = true;
             if (!CanTake(ev) || ev.Data.GetData(DataFormats.FileDrop) is not string[] files || files.Length == 0) return;
             var first = e.Windows.FirstOrDefault();
-            ShellIcons.OpenFiles(e.Pin?.Exe ?? first?.Exe, e.Pin?.AppId ?? first?.AppId, files);
+            NotePress();
+            var a = Journal("files dropped", e, files.Length == 1 ? "open 1 file" : $"open {files.Length} files");
+            var (ok, how) = ShellIcons.OpenFiles(e.Pin?.Exe ?? first?.Exe, e.Pin?.AppId ?? first?.AppId, files);
+            a.Path = how;
+            a.Ok = ok;
+            if (!ok) a.Error = how;
+            DockJournal.Verify(a, () => ok);
         };
         e.Badge.Child = e.BadgeText;
         e.Badge.SetResourceReference(Border.BackgroundProperty, "AccentBrush"); // TaskWall's accent (follows a change of it)
@@ -1041,8 +1158,10 @@ sealed class DockView : Canvas
         var p = ev.GetPosition(this);
         _pointer = p.X / (IconSize / Magnify.IconRest) - Reserve;
         // the button let go where the dock didn't hear it: no press, no drag any more
-        if (ev.LeftButton != MouseButtonState.Pressed && (_pressed != null || _dragging != null)) { _pressed = null; if (_dragging != null) Drop(); }
-        if (_pressed != null && _dragging == null && _pressed.Key != SearchKey && (_pressed.Pin != null || _pressed.Windows.Count > 0) && Math.Abs(p.X - _pressAt.X) > 6)
+        if (ev.LeftButton != MouseButtonState.Pressed && (_pressed != null || _dragging != null)) { _pressed = null; if (_dragging != null) DropDragged(); }
+        // a drag once the pointer went far, or a little way with the button held a moment (a quick click while still gliding is a click)
+        if (_pressed != null && _dragging == null && _pressed.Key != SearchKey && (_pressed.Pin != null || _pressed.Windows.Count > 0)
+            && DockGesture.StartsDrag(p.X - _pressAt.X, Now - _pressTime))
         {
             _dragging = _pressed;
             _preview.Dismiss();
@@ -1081,7 +1200,8 @@ sealed class DockView : Canvas
         if (target != null) { target.Visual.CornerRadius = new CornerRadius(Th.Corner(10)); target.Visual.Background = Ui.Res("AccentSoft"); }
     }
 
-    void Drop()
+    /// <summary>The dragged icon let go: into the stack under it, or the pinned in their new order. True when that changed something.</summary>
+    bool DropDragged()
     {
         var dragged = _dragging;
         var target = _dropTarget;
@@ -1096,11 +1216,12 @@ sealed class DockView : Canvas
             if (!into.Any(x => string.Equals(x.Key, pin.Key, StringComparison.OrdinalIgnoreCase))) into.Add(pin);
             _refreshAfterDrop = false;
             PinsChanged();
-            return;
+            return true;
         }
         var order = _entries.Where(e => e.Pin != null).Select(e => e.Pin!).ToList();
         _dragging = null;
-        if (!order.SequenceEqual(S.DockPins))
+        bool changed = !order.SequenceEqual(S.DockPins);
+        if (changed)
         {
             S.DockPins = order;
             SettingsStore.Save(S);
@@ -1108,6 +1229,7 @@ sealed class DockView : Canvas
         }
         Relayout();
         if (_refreshAfterDrop) { _refreshAfterDrop = false; Refresh(); }
+        return changed;
     }
 
     // ---------- clicks ----------
@@ -1116,48 +1238,85 @@ sealed class DockView : Canvas
     /// A click is a toggle: the program up (its window used last), and when it already is in front, down (all its windows
     /// minimised). Not running: it starts. A stack: its island opens. The previews of several windows come on hover.
     /// </summary>
-    void Click(Entry e)
+    void Click(Entry e, string source)
     {
         _preview.Dismiss();
-        if (e.Key == SearchKey) { _bar.OpenSearch(e.Visual); return; }
-        if (e.Pin?.Items != null) { StackIsland.Toggle(e.Pin, e.Visual, _bar, this); return; }
-        // a pinned program running only on another monitor: its window comes up there (the middle button still starts a new one)
-        if (e.Windows.Count == 0 && e.Pin != null && OwnOnly) { ActivateOrLaunch(e.Pin); return; }
-        if (e.Windows.Count == 0) { Launch(e); return; }
-        var fg = _fgAtPress;
-        if (e.Windows.Any(w => w.Hwnd == fg) && !TaskList.IsIconic(fg))
+        if (e.Key == SearchKey) { var s = Journal(source, e, "search"); _bar.OpenSearch(e.Visual); DockJournal.Verify(s, () => true); return; }
+        if (e.Pin?.Items != null)
         {
-            foreach (var w in e.Windows) if (!TaskList.IsIconic(w.Hwnd)) WindowActions.Minimize(w.Hwnd);
+            bool wasOpen = StackIsland.IsOpen;
+            var sa = Journal(source, e, wasOpen ? "stack: close / switch" : "stack: open");
+            StackIsland.Toggle(e.Pin, e.Visual, _bar, this);
+            DockJournal.Verify(sa, () => wasOpen || StackIsland.IsOpen); // (closing just closed it, or the click that closed it doesn't open it again)
+            return;
+        }
+        // windows closed since the last reading (their handles gone): not counted – a click on them did nothing
+        var windows = e.Windows.Where(w => WindowActions.Alive(w.Hwnd)).ToList();
+        if (windows.Count < e.Windows.Count) ScheduleRefresh();
+        // a pinned program running only on another monitor: its window comes up there (the middle button still starts a new one)
+        if (windows.Count == 0 && e.Pin != null && OwnOnly) { ActivateOrLaunch(e.Pin, source); return; }
+        if (windows.Count == 0) { Launch(e, source); return; }
+        // in front: its window, or a dialog / tool window one of its windows owns
+        var fg = _fgAtPress;
+        var fgRoot = WindowActions.RootOwner(fg);
+        if (windows.Any(w => w.Hwnd == fg || w.Hwnd == fgRoot) && !TaskList.IsIconic(fgRoot) && !TaskList.Cloaked(fgRoot))
+        {
+            var down = Journal(source, e, "down");
+            var up = windows.Where(w => !TaskList.IsIconic(w.Hwnd)).Select(w => w.Hwnd).ToList();
+            foreach (var w in up) WindowActions.Minimize(w);
+            DockJournal.Verify(down, () => up.All(w => !WindowActions.Alive(w) || TaskList.IsIconic(w)));
             return;
         }
         // several windows: their live previews to pick one (or all) – no guessing which one comes up
-        if (e.Windows.Count > 1) { ShowPreview(e); return; }
-        WindowActions.Activate(e.Windows[0].Hwnd);
+        if (windows.Count > 1)
+        {
+            var pa = Journal(source, e, "previews");
+            ShowPreview(e);
+            DockJournal.Verify(pa, () => _preview.IsVisible);
+            return;
+        }
+        DockJournal.Up(Journal(source, e, "up"), windows[0].Hwnd);
     }
 
     /// <summary>Win+n: the n-th program or stack of the dock (the magnifier not counted) – a click on it, or a new window with Shift.</summary>
     public void ActivateNth(int n, bool newWindow)
     {
         var e = _entries.Where(x => x.Key != SearchKey).Skip(n - 1).FirstOrDefault();
-        if (e == null) return;
-        var fg = Native.GetForegroundWindow(); // the toggle judges by the window in front now, not by the last mouse press
-        _fgAtPress = PressFront(fg);
-        if (e.Pin?.Items != null) { _preview.Dismiss(); StackIsland.Toggle(e.Pin, e.Visual, _bar, this); return; }
-        if (newWindow) { _preview.Dismiss(); Launch(e); return; }
-        Click(e);
+        if (e == null) { DockJournal.Note($"Win+{n % 10}: no icon there"); return; }
+        NotePress(); // the toggle judges by the window in front now, not by the last mouse press
+        if (newWindow && e.Pin?.Items == null) { _preview.Dismiss(); Launch(e, $"Shift+Win+{n % 10}"); return; }
+        Click(e, $"Win+{n % 10}");
     }
 
     /// <summary>A program from a stack: its window up when it runs (by its file or app id), otherwise started.</summary>
-    public void ActivateOrLaunch(DockPin pin)
+    public void ActivateOrLaunch(DockPin pin, string source = "stack tile")
     {
+        var name = pin.Name is { Length: > 0 } n ? n : System.IO.Path.GetFileNameWithoutExtension(pin.Exe ?? pin.Key);
+        if (source == "stack tile") NotePress();
         // on any monitor (a bar on every monitor shows only its own)
-        var windows = _allTasks.Where(w => Runs(w, pin.Exe, pin.AppId)).Select(w => w.Hwnd).ToList();
-        if (windows.Count > 0) { WindowActions.Activate(WindowActions.Topmost(windows)); return; }
-        ShellIcons.Launch(pin.Exe, pin.Args, pin.AppId);
+        var windows = _allTasks.Where(w => Runs(w, pin.Exe, pin.AppId) && WindowActions.Alive(w.Hwnd)).Select(w => w.Hwnd).ToList();
+        if (windows.Count > 0)
+        {
+            var a = DockJournal.Begin(source, name, windows.Count, "up (its window used last)", _fgRealAtPress, _fgAtPress);
+            DockJournal.Up(a, WindowActions.Topmost(windows));
+            return;
+        }
+        var la = DockJournal.Begin(source, name, 0, "launch", _fgRealAtPress, _fgAtPress);
+        RunLaunch(la, pin.Exe, pin.Args, pin.AppId);
         // its own icon hops when the dock has one (pinned there too), otherwise the stack's that holds it
         var at = _entries.FirstOrDefault(x => x.Pin?.Items == null && string.Equals(x.Key, pin.Key, StringComparison.OrdinalIgnoreCase))
             ?? _entries.FirstOrDefault(x => x.Pin?.Items is { } items && Holds(items, pin));
-        if (at != null) StartLaunch(at, pin.Exe, pin.AppId);
+        if (at != null && la.Ok == true) StartLaunch(at, pin.Exe, pin.AppId);
+    }
+
+    /// <summary>Started with the journal's line: what was started (or why nothing was), and the window in front a moment later.</summary>
+    static void RunLaunch(DockAction a, string? exe, string? args, string? appId, bool admin = false)
+    {
+        var (ok, how) = ShellIcons.Launch(exe, args, appId, admin);
+        a.Path = how;
+        a.Ok = ok;
+        if (!ok) a.Error = how;
+        DockJournal.Verify(a, () => ok);
     }
 
     static bool Holds(List<DockPin> items, DockPin pin) => items.Any(x => x == pin || x.Items != null && Holds(x.Items, pin));
@@ -1179,18 +1338,20 @@ sealed class DockView : Canvas
         return here.Concat(elsewhere);
     }
 
-    void Launch(Entry e)
+    void Launch(Entry e, string source, bool admin = false)
     {
         var first = e.Windows.FirstOrDefault();
         string? exe = e.Pin?.Exe ?? first?.Exe, appId = e.Pin?.AppId ?? first?.AppId;
-        ShellIcons.Launch(exe, e.Pin?.Args, appId);
-        StartLaunch(e, exe, appId);
+        var a = Journal(source, e, admin ? "launch as administrator" : "launch");
+        RunLaunch(a, exe, e.Pin?.Args, appId, admin);
+        if (a.Ok == true && !admin) StartLaunch(e, exe, appId);
     }
 
     void ShowPreview(Entry e)
     {
         if (e.Windows.Count == 0 || !e.Visual.IsVisible) return;
         _hovered = e;
+        _previewName = e.Name;
         if (e.Visual.ToolTip is ToolTip tip) tip.IsOpen = false; // the previews take the name's place
         var c = e.Visual.PointToScreen(new Point(e.Visual.ActualWidth / 2, 0));
         _preview.Present(e.Windows, c.X, _bar.FrameRect, _bar.AtTop, VisualTreeHelper.GetDpi(_bar).DpiScaleX);
@@ -1219,7 +1380,7 @@ sealed class DockView : Canvas
             m.IsOpen = true;
             return;
         }
-        Item(L.T("Nowe okno"), () => Launch(e));
+        Item(L.T("Nowe okno"), () => { NotePress(); Launch(e, "menu: new window"); });
         if (e.Pin != null) Item(L.T("Odepnij od docka"), () => Unpin(e));
         else Item(L.T("Przypnij do docka"), () => Pin(e));
         // into a stack (any, nested ones by their path)
