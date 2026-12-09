@@ -56,6 +56,9 @@ public sealed class NotesEditor : DockPanel
 
     /// <summary>The marks of the lists (over the text) and the line numbers (the gutter), drawn after each change, scroll and resize.</summary>
     readonly Canvas _marks = new() { IsHitTestVisible = false, ClipToBounds = true };
+    /// <summary>Short effects over the text (the tick's pop, the check box's hover); not cleared by <see cref="RenderMarks"/>.</summary>
+    readonly Canvas _fx = new() { IsHitTestVisible = false, ClipToBounds = true };
+    Border? _hover;
     readonly Canvas _gutter = new() { ClipToBounds = true };
     readonly Border _gutterHost = new() { Margin = new Thickness(0, 0, 8, 0), BorderThickness = new Thickness(0, 0, 1, 0) };
     /// <summary>Check boxes done / all and the words, at the end of the toolbar.</summary>
@@ -101,10 +104,13 @@ public sealed class NotesEditor : DockPanel
         _gutterHost.BorderBrush = Res("Line");
         _gutterHost.Child = _gutter;
         area.Children.Add(_gutterHost);
-        foreach (var el in new UIElement[] { _box, _src, _marks, _hint }) Grid.SetColumn(el, 1);
+        foreach (var el in new UIElement[] { _box, _src, _marks, _fx, _hint }) Grid.SetColumn(el, 1);
         area.Children.Add(_box);
         area.Children.Add(_src);
         area.Children.Add(_marks);
+        area.Children.Add(_fx);
+        _box.PreviewMouseMove += (_, e) => UpdateHover(e.GetPosition(_box));
+        _box.MouseLeave += (_, _) => HideHover();
         _hint.Text = L.T("Pisz tutaj…  # nagłówek, - lista, [] pole wyboru, **pogrubienie**");
         _hint.Foreground = Res("FgFaint");
         _hint.FontSize = Base - 0.5;
@@ -652,10 +658,133 @@ public sealed class NotesEditor : DockPanel
     {
         if (OverCheckBox(e.GetPosition(_box)) is not { } p) return;
         e.Handled = true;
+        Tick(p);
+    }
+
+    /// <summary>Ticks / unticks a line's box (click, Ctrl+Enter): the Markdown changes at once, the look follows with a short animation.</summary>
+    void Tick(Paragraph p)
+    {
+        bool done = !IsTodoChecked(p);
         _box.BeginChange();
-        SetCheck(p, !IsTodoChecked(p));
+        SetCheck(p, done);
+        if (Anim.On) FadeTodo(p, done);
         _box.EndChange();
         Flush();
+        if (Anim.On) PopTick(p, done);
+    }
+
+    static Color? ColorOf(Brush b) => b is SolidColorBrush s ? s.Color : null;
+
+    static SolidColorBrush Fading(Color from, Color to, int ms, Action? completed = null)
+    {
+        var br = new SolidColorBrush(from);
+        var an = new System.Windows.Media.Animation.ColorAnimation(to, TimeSpan.FromMilliseconds(ms)) { EasingFunction = new System.Windows.Media.Animation.QuadraticEase() };
+        if (completed != null) an.Completed += (_, _) => completed();
+        br.BeginAnimation(SolidColorBrush.ColorProperty, an);
+        return br;
+    }
+
+    /// <summary>
+    /// The line's text moves to its new look over ~200 ms: the colour fades between the normal and the faint one, a ticked line's
+    /// strike-through fades in (its pen's colour). The final state is what <see cref="SetCheck"/> already set (the Markdown never depends on it).
+    /// </summary>
+    static void FadeTodo(Paragraph p, bool done)
+    {
+        if (ColorOf(Res("Fg")) is not { } fg || ColorOf(Res("FgFaint")) is not { } faint) return;
+        int ms = done ? 220 : 140;
+        foreach (var run in Runs(p.Inlines).Skip(1))
+        {
+            // The colour the run inherits when it has no local one: a link's accent, otherwise the editor's text colour.
+            var own = run.Parent is Hyperlink h && ColorOf(h.Foreground) is { } hc ? hc : fg;
+            if (done) run.Foreground = Fading(own, faint, ms);
+            else
+            {
+                var r = run;
+                // Unticked: once the fade ends the run inherits again (links keep their accent), unless it was ticked again meanwhile.
+                run.Foreground = Fading(faint, own, ms, () => { if (r.Parent != null && !IsTodoChecked(p)) r.ClearValue(TextElement.ForegroundProperty); });
+            }
+            if (!done) continue;
+            var line = new TextDecoration(TextDecorationLocation.Strikethrough, new Pen(Fading(Color.FromArgb(0, faint.R, faint.G, faint.B), faint, ms), 1), 0, TextDecorationUnit.FontRecommended, TextDecorationUnit.FontRecommended);
+            run.TextDecorations = new TextDecorationCollection { line };
+        }
+    }
+
+    /// <summary>The box position in the editor's coordinates (its glyph's rectangle), or null when it isn't laid out.</summary>
+    Rect? GlyphRect(Paragraph p)
+    {
+        try
+        {
+            var r = p.ContentStart.GetCharacterRect(LogicalDirection.Forward);
+            if (r.IsEmpty) return null;
+            double w = p.Inlines.FirstInline is Run first && first.ContentEnd.GetCharacterRect(LogicalDirection.Backward) is { IsEmpty: false } e && e.Left > r.Left ? e.Left - r.Left : r.Height;
+            return new Rect(r.Left, r.Top, w, r.Height);
+        }
+        catch { return null; }
+    }
+
+    /// <summary>A tick: an accent circle pops over the box (0.6 → 1.4, fading out) and a small ✓ is drawn in it; an untick: a quick faint ring shrinks.</summary>
+    void PopTick(Paragraph p, bool done)
+    {
+        if (GlyphRect(p) is not { } g) return;
+        double d = Math.Max(g.Width, g.Height) * 1.05;
+        double cx = g.Left + g.Width / 2, cy = g.Top + g.Height / 2;
+        var holder = new Canvas { Width = d, Height = d, IsHitTestVisible = false, RenderTransformOrigin = new Point(0.5, 0.5) };
+        var scale = new ScaleTransform(done ? 0.6 : 1.4, done ? 0.6 : 1.4);
+        holder.RenderTransform = scale;
+        if (done)
+        {
+            holder.Children.Add(new System.Windows.Shapes.Ellipse { Width = d, Height = d, Fill = Res("AccentBrush"), Opacity = 0.85 });
+            holder.Children.Add(new System.Windows.Shapes.Polyline
+            {
+                Points = new PointCollection { new Point(d * 0.27, d * 0.52), new Point(d * 0.44, d * 0.68), new Point(d * 0.74, d * 0.33) },
+                Stroke = Brushes.White, StrokeThickness = Math.Max(1.6, d * 0.11), StrokeStartLineCap = PenLineCap.Round, StrokeEndLineCap = PenLineCap.Round, StrokeLineJoin = PenLineJoin.Round,
+            });
+        }
+        else holder.Children.Add(new System.Windows.Shapes.Ellipse { Width = d, Height = d, Stroke = Res("FgDim"), StrokeThickness = 1.5 });
+        Canvas.SetLeft(holder, cx - d / 2);
+        Canvas.SetTop(holder, cy - d / 2);
+        _fx.Children.Add(holder);
+        int ms = done ? 250 : 140;
+        var dur = TimeSpan.FromMilliseconds(ms);
+        var ease = new System.Windows.Media.Animation.QuadraticEase { EasingMode = System.Windows.Media.Animation.EasingMode.EaseOut };
+        var s = new System.Windows.Media.Animation.DoubleAnimation(done ? 1.4 : 0.6, dur) { EasingFunction = ease };
+        scale.BeginAnimation(ScaleTransform.ScaleXProperty, s);
+        scale.BeginAnimation(ScaleTransform.ScaleYProperty, s);
+        var fade = new System.Windows.Media.Animation.DoubleAnimation(1, 0, dur) { BeginTime = TimeSpan.FromMilliseconds(done ? 60 : 0) };
+        fade.Completed += (_, _) => _fx.Children.Remove(holder);
+        holder.BeginAnimation(OpacityProperty, fade);
+    }
+
+    /// <summary>Over a check box: a soft accent background and the glyph a step brighter, so it looks clickable.</summary>
+    void UpdateHover(Point at)
+    {
+        if (_source || OverCheckBox(at) is not { } p || GlyphRect(p) is not { } g) { HideHover(); return; }
+        bool done = IsTodoChecked(p);
+        if (_hover == null)
+        {
+            _hover = new Border { CornerRadius = new CornerRadius(4), IsHitTestVisible = false, Opacity = 0, Child = new TextBlock { FontFamily = Symbols, HorizontalAlignment = HorizontalAlignment.Center, VerticalAlignment = VerticalAlignment.Center } };
+            _fx.Children.Insert(0, _hover);
+        }
+        var tb = (TextBlock)_hover.Child;
+        tb.Text = done ? Checked : Unchecked;
+        tb.FontSize = Base;
+        tb.Foreground = done ? Res("AccentBrush") : Res("Fg");
+        _hover.Background = (Brush)Application.Current.Resources["AccentSoft"];
+        _hover.Width = g.Width + 2;
+        _hover.Height = g.Height;
+        Canvas.SetLeft(_hover, g.Left - 1);
+        Canvas.SetTop(_hover, g.Top);
+        if (_hover.Opacity < 1 && !_hoverOn) { _hoverOn = true; if (Anim.On) _hover.BeginAnimation(OpacityProperty, new System.Windows.Media.Animation.DoubleAnimation(1, TimeSpan.FromMilliseconds(90))); else _hover.Opacity = 1; }
+    }
+
+    bool _hoverOn;
+
+    void HideHover()
+    {
+        if (_hover == null || !_hoverOn) return;
+        _hoverOn = false;
+        _hover.BeginAnimation(OpacityProperty, null);
+        _hover.Opacity = 0;
     }
 
     /// <summary>The caret never sits before or inside the box (typing there would go in front of it).</summary>
@@ -694,7 +823,7 @@ public sealed class NotesEditor : DockPanel
         if (key == Key.Enter && mods == ModifierKeys.Control)
         {
             e.Handled = true;
-            if (Current is { } tp && IsTodo(tp)) { _box.BeginChange(); SetCheck(tp, !IsTodoChecked(tp)); _box.EndChange(); Flush(); }
+            if (Current is { } tp && IsTodo(tp)) Tick(tp);
             else ToggleList("todo");
             return;
         }
@@ -1301,6 +1430,7 @@ public sealed class NotesEditor : DockPanel
     void RenderMarks()
     {
         _marksQueued = false;
+        HideHover(); // the lines moved: the next mouse move shows it again
         _marks.Children.Clear();
         _gutter.Children.Clear();
         bool numbers = App.Settings.NotesLineNumbers;
