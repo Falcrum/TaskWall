@@ -183,7 +183,7 @@ public sealed class BarWindow : GlassWindow
         _searchButton.Margin = new Thickness(0, 0, 6, 0);
         _middle.Children.Add(_searchButton);
         _middle.Children.Add(_dockHost);
-        AppSearch.Warm();
+        using (Perf.Time("bar: search warm-up")) AppSearch.Warm();
 
         // ----- right: the load, the tray's hidden icons, the clock -----
         var right = new StackPanel { Orientation = Orientation.Horizontal, VerticalAlignment = VerticalAlignment.Center };
@@ -191,14 +191,14 @@ public sealed class BarWindow : GlassWindow
         _tray.Margin = new Thickness(2, 0, 2, 0);
         if (main)
         {
-            _meters = new LoadMeters();
+            using (Perf.Time("bar: load meters")) _meters = new LoadMeters();
             right.Children.Add(_meters);
             // a line between the load and the connection / speakers, as between the other groups
             right.Children.Add(Separator());
             // the connection and the speakers
-            _network = new NetworkButton(this);
+            using (Perf.Time("bar: network")) _network = new NetworkButton(this);
             right.Children.Add(_network);
-            _volumeButton = new VolumeButton(this);
+            using (Perf.Time("bar: volume")) _volumeButton = new VolumeButton(this);
             right.Children.Add(_volumeButton);
             // the tray's hidden icons: one Windows window, opened at one chevron
             right.Children.Add(_tray);
@@ -220,7 +220,7 @@ public sealed class BarWindow : GlassWindow
         {
             _weather.Compact = level >= 2;
             _weather.Compact = level >= 2;
-            _weather.Update();
+            using (Perf.Time("bar: weather")) _weather.Update();
             bool narrowMeters = level >= 3;
             if (_meters != null && _meters.Narrow != narrowMeters) { _meters.Narrow = narrowMeters; _meters.Build(true, IsVisible && !Paused); }
         };
@@ -271,7 +271,7 @@ public sealed class BarWindow : GlassWindow
         };
         SetEdge(true);
         ApplyGlow();
-        _weather.Update();
+        using (Perf.Time("bar: weather")) _weather.Update();
         ApplyDock();
     }
 
@@ -328,8 +328,8 @@ public sealed class BarWindow : GlassWindow
     public void ApplySettings()
     {
         ApplyGlow();
-        _meters?.Build(false, IsVisible && !Paused);
-        _weather.Update();
+        using (Perf.Time("bar: meters build")) _meters?.Build(false, IsVisible && !Paused);
+        using (Perf.Time("bar: weather")) _weather.Update();
         _clock.Refresh();
         ApplyDock();
     }
@@ -345,12 +345,12 @@ public sealed class BarWindow : GlassWindow
         _weather.TextSize = font;
         _clock.TextSize = font;
         if (_meters != null) _meters.TextSize = font;
-        _meters?.Build(false, IsVisible && !Paused);
-        _weather.Update();
+        using (Perf.Time("bar: meters build")) _meters?.Build(false, IsVisible && !Paused);
+        using (Perf.Time("bar: weather")) _weather.Update();
         _sectors.Forget();
         if (want && _dock == null)
         {
-            _dock = new DockView(this);
+            using (Perf.Time("bar: dock")) _dock = new DockView(this);
             _dockHost.Child = _dock;
         }
         else if (!want && _dock != null)
@@ -369,7 +369,7 @@ public sealed class BarWindow : GlassWindow
     {
         ApplyScale(scale);
         _calendar.SetScale(scale);
-        _weather.Update();
+        using (Perf.Time("bar: weather")) _weather.Update();
         _meters?.Build(true, IsVisible && !Paused);
     }
 

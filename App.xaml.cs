@@ -140,18 +140,24 @@ public partial class App : Application
 
         if (Dev.Arg("--selftest") is { } testOut) { Dev.SelfTest(testOut); Shutdown(); return; }
         Watchdog.Start(Dispatcher); // a hang of the board goes to error.log, with what it was doing
+        var lap = new StartLaps();
+        _laps = lap;
 
         if (Settings.Layer != "private") Settings.Layer = "work";
         Store = OpenLayer(Settings.Layer);
+        lap.Mark("open data");
         CalendarService.Layer = Settings.Layer;
 
         CalendarService.LoadCache();
         Board = new BoardWindow();
+        lap.Mark("board");
         _clock = new ClockWindow { KeepAbove = Board };
+        lap.Mark("clock");
         CalendarService.Changed += () => { foreach (var b in Boards) b.OnExternalChange(quiet: true); };
 
         SetupTray();
-        Guard.RecoverTaskbar(); // a taskbar left hidden by an earlier TaskWall that is gone
+        lap.Mark("tray");
+        using (Perf.Time("taskbar recovery")) Guard.RecoverTaskbar(); // a taskbar left hidden by an earlier TaskWall that is gone
         _barBlocked = Settings.AppBar && Guard.CrashLoop();
         if (_barBlocked)
             Dispatcher.BeginInvoke(() => _tray?.Balloon("TaskWall", L.T("Pasek na całą szerokość trzy razy zakończył się awarią w ciągu 10 minut – tym razem TaskWall startuje bez niego (ze zwykłym paskiem nad tablicą). Szczegóły w error.log.")), DispatcherPriority.ApplicationIdle);
@@ -165,17 +171,29 @@ public partial class App : Application
         {
             if (a.Mode is PowerModes.Suspend or PowerModes.Resume) Dispatcher.BeginInvoke(() => { foreach (var b in AllBars) b.Pause("asleep", a.Mode == PowerModes.Suspend); });
         };
-        SystemEvents.DisplaySettingsChanged += (_, _) => Dispatcher.BeginInvoke(ApplySettings);
+        // Windows' notices come in bursts (hiding the taskbar alone sends several "desktop" and "work area" changes): they are
+        // gathered and answered once, a moment after the last one – each used to reload the wallpaper, repaint the glass and
+        // place every window again, which froze the start-up for seconds
+        SystemEvents.DisplaySettingsChanged += (_, _) => Dispatcher.BeginInvoke(() => SystemChanged(display: true));
         // no polling: the wallpaper is read at start-up, after settings changes, on "Odśwież tapetę"
         // and when Windows itself reports a new wallpaper (free event)
         SystemEvents.UserPreferenceChanged += (_, a) =>
         {
             // Desktop also covers work-area changes (taskbar moved/resized), on any monitor
-            if (a.Category == UserPreferenceCategory.Desktop) Dispatcher.BeginInvoke(() => { RefreshWallpaper(); LayoutWindows(); });
+            if (a.Category == UserPreferenceCategory.Desktop) Dispatcher.BeginInvoke(() => SystemChanged(desktop: true));
         };
         SystemParameters.StaticPropertyChanged += (_, a) =>
         {
-            if (a.PropertyName == nameof(SystemParameters.WorkArea)) Dispatcher.BeginInvoke(LayoutWindows);
+            if (a.PropertyName == nameof(SystemParameters.WorkArea)) Dispatcher.BeginInvoke(() => SystemChanged());
+        };
+        _systemTimer.Tick += (_, _) =>
+        {
+            _systemTimer.Stop();
+            bool display = _systemDisplay, desktop = _systemDesktop;
+            _systemDisplay = _systemDesktop = false;
+            using var watch = Watchdog.Step("answering a change of the screens / desktop");
+            if (desktop) RefreshWallpaper(force: false);
+            if (display) ApplySettings(); else LayoutWindows();
         };
         _glassTimer.Tick += (_, _) => { _glassTimer.Stop(); RefreshGlass(); };
         _applySoon.Tick += (_, _) => { _applySoon.Stop(); ApplySettings(); };
@@ -192,13 +210,18 @@ public partial class App : Application
         _trimTimer.Tick += (_, _) => { if (Mouse.LeftButton == MouseButtonState.Pressed || Mouse.RightButton == MouseButtonState.Pressed) return; _trimTimer.Stop(); TrimMemory(); };
         _calendarTimer.Tick += (_, _) => RefreshCalendars();
         _calendarTimer.Start();
+        lap.Mark("events");
 
         // start-up animation: board rises in, clock drops down
         Anim.Enter(Board.FrameElement, 0, 22, 520);
         Anim.Enter(_clock.FrameElement, 0, -30, 520, 150);
         ApplySettings();
+        lap.Mark("settings, theme, layout");
         if (Settings.AutoRollover && IsWorkingDay(DateTime.Today)) Board.RollOverdue(); // never onto a weekend or a day off
+        lap.Mark("roll-over");
         RefreshCalendars();
+        lap.Mark("calendars");
+        Dispatcher.BeginInvoke(() => { _laps = null; lap.Done("first frame"); }, DispatcherPriority.Loaded);
         // alarms of the other account ring too: open its data once the board is up (only when its drive is there)
         Dispatcher.BeginInvoke(() =>
         {
@@ -208,6 +231,7 @@ public partial class App : Application
                 if (!string.IsNullOrEmpty(root) && Directory.Exists(root))
                     try { OpenLayer(a.Id); } catch (Exception ex) { Log.Error("open account " + a.Id, ex); }
             }
+            lap.Mark("other accounts");
             AlarmService.Changed += () => { foreach (var b in Boards) b.OnExternalChange(quiet: true); };
             AlarmService.Start();
             Updater.Start();
@@ -220,6 +244,8 @@ public partial class App : Application
             _notionTimer.Start();
             NotionSync.Tick(startup: true); // always on start, then on each account's interval
             FullSync(startup: true);
+            lap.Done("after start (alarms, updates, weather, Notion, sync)");
+            Perf.On = false;
         }, DispatcherPriority.ApplicationIdle);
         Dev.AfterStartup();
     }
@@ -462,30 +488,42 @@ public partial class App : Application
         base.OnExit(e);
     }
 
+    /// <summary>Start-up timing while the app starts (null after it).</summary>
+    StartLaps? _laps;
+
     public void ApplySettings()
     {
         ApplyTheme();
+        _laps?.Mark("theme");
         SettingsStore.Save(Settings);
         SetAutostart(Settings.StartWithWindows);
+        _laps?.Mark("save, autostart");
         if (Board == null || _clock == null) return;
 
         UpdateSecond();
+        _laps?.Mark("second screen");
         foreach (var b in Boards)
         {
             b.ApplyScale(Settings.UiScale);
+            _laps?.Mark("scale");
             b.Rebuild();
+            _laps?.Mark("rebuild");
         }
         _clock.SetScale(Settings.UiScale);
         _clock.ApplySettings();
         GlassWindow.RefreshCorners();
+        _laps?.Mark("clock, corners");
         foreach (var b in AllBars)
         {
             b.SetScale(Settings.UiScale);
             b.ApplySettings();
         }
+        _laps?.Mark("bars");
         LayoutWindows();
+        _laps?.Mark("layout");
         RegisterHotkey();
         ScheduleGlass();
+        _laps?.Mark("hotkey, glass");
     }
 
     /// <summary>A working day: Mon–Fri that isn't a holiday, company day off or leave – or a day with overtime set by hand.</summary>
@@ -591,6 +629,8 @@ public partial class App : Application
     public void LayoutWindows()
     {
         if (Board == null || _clock == null) return;
+        var sw = System.Diagnostics.Stopwatch.StartNew();
+        long tBar = 0, tGlass = 0, tShow = 0;
         var mon = Monitors.Pick(Settings.Monitor);
         double s = mon.Scale, ui = Settings.UiScale;
         int P(double dip) => (int)Math.Round(dip * s);
@@ -601,13 +641,13 @@ public partial class App : Application
         {
             if (_bar == null)
             {
-                _bar = new BarWindow();
+                using (Perf.Time("bar: window")) _bar = new BarWindow();
                 _bar.Moved += LayoutWindows;
                 _bar.SetScale(ui);
                 Anim.Enter(_bar.FrameElement, 0, Settings.AppBarTop ? -30 : 30, 520, 150);
             }
             // the Windows taskbar out of the way first, so the bar's strip is measured without it
-            try { if (Settings.HideTaskbar) WindowsTaskbar.Hide(); else WindowsTaskbar.Restore(); }
+            try { using var _ = Perf.Time("bar: Windows taskbar"); if (Settings.HideTaskbar) WindowsTaskbar.Hide(); else WindowsTaskbar.Restore(); }
             catch (Exception ex) { Log.Error("taskbar", ex); }
             var b = mon.Bounds;
             // the glass as wide as the board (its edges in line), or the whole screen; the board's width is the work area's share either way
@@ -619,7 +659,7 @@ public partial class App : Application
                 int bw0 = Settings.BoardMax ? w0.Width - 2 * e0 : (int)Math.Round(w0.Width * Math.Clamp(Settings.WidthPercent, 30, 100) / 100);
                 span = (w0.X + (w0.Width - bw0) / 2, bw0);
             }
-            try { strip = _bar.Dock(new PxRect(b.X, b.Y, b.Width, b.Height), Settings.AppBarTop, GapDip, ui, s, span); }
+            try { using var _ = Perf.Time("bar: strip"); strip = _bar.Dock(new PxRect(b.X, b.Y, b.Width, b.Height), Settings.AppBarTop, GapDip, ui, s, span); }
             catch (Exception ex) { Log.Error("bar dock", ex); }
             mon = Monitors.Pick(Settings.Monitor);
         }
@@ -632,6 +672,7 @@ public partial class App : Application
             try { WindowsTaskbar.Restore(); } catch (Exception ex) { Log.Error("taskbar", ex); }
             mon = Monitors.Pick(Settings.Monitor);
         }
+        tBar = sw.ElapsedMilliseconds;
         LayoutOtherBars(mon.Device, ui);
         bool clock = Settings.ShowClock && !FullBar; // the old top bar over the board: not with the full-width one
         var wa = mon.Work;
@@ -672,12 +713,15 @@ public partial class App : Application
         }
 
         // first time: paint the glass before showing, so the board never flashes empty
+        long tPlace = sw.ElapsedMilliseconds;
         if (!_glassReady) { RefreshGlass(); _glassReady = true; }
         else ScheduleGlass();
+        tGlass = sw.ElapsedMilliseconds;
 
         foreach (var b in Boards)
             if (Settings.BoardHidden) { if (b.IsVisible) b.Hide(); }
             else if (!b.IsVisible) b.Show();
+        tShow = sw.ElapsedMilliseconds;
         if (_bar != null && !_bar.Paused && !_bar.IsVisible) _bar.Show();
         if (clock) { if (!_clock.IsVisible) _clock.Show(); }
         else
@@ -685,6 +729,8 @@ public partial class App : Application
             if (_clock.IsVisible) _clock.Hide();
             if (_clock.Calendar.IsVisible) _clock.Calendar.Hide();
         }
+        if (sw.ElapsedMilliseconds >= 400)
+            Log.Error($"slow layout: {sw.ElapsedMilliseconds} ms – bar {tBar}, placing {tGlass - tBar} (glass included), showing {sw.ElapsedMilliseconds - tGlass}; from {new System.Diagnostics.StackFrame(1).GetMethod()?.Name}");
     }
 
     /// <summary>
@@ -787,8 +833,32 @@ public partial class App : Application
     }
 
     /// <summary>Re-read the wallpaper (settings button / tray / Windows wallpaper change).</summary>
-    public void RefreshWallpaper()
+    readonly DispatcherTimer _systemTimer = new() { Interval = TimeSpan.FromMilliseconds(250) };
+    bool _systemDisplay, _systemDesktop;
+
+    /// <summary>A notice from Windows (screens, desktop, work area): answered once per burst, see <see cref="_systemTimer"/>.</summary>
+    void SystemChanged(bool display = false, bool desktop = false)
     {
+        _systemDisplay |= display;
+        _systemDesktop |= desktop;
+        _systemTimer.Stop();
+        _systemTimer.Start();
+    }
+
+    string _wallpaperSig = "";
+
+    /// <param name="force">"Odśwież" in Settings: read the wallpaper again whatever its fingerprint says; otherwise (a notice
+    /// from Windows) only when the fingerprint changed – a work-area change must not reload and blur the picture again</param>
+    public void RefreshWallpaper(bool force = true)
+    {
+        if (!force)
+        {
+            string sig;
+            try { sig = Wallpaper.Signature(Monitors.Pick(Settings.Monitor)); }
+            catch (Exception ex) { Log.Error("wallpaper signature", ex); sig = ""; }
+            if (sig.Length > 0 && sig == _wallpaperSig) return; // the same picture: the layout that follows repaints what moved
+            _wallpaperSig = sig;
+        }
         Wallpaper.Invalidate();
         _cornerKey = _cornerKey2 = "";
         RefreshGlass();
@@ -827,14 +897,15 @@ public partial class App : Application
         try
         {
             var mon = Monitors.Pick(Settings.Monitor);
-            var src = Wallpaper.Resolve(mon);
+            Wallpaper.Source src; using (Perf.Time("glass: wallpaper")) src = Wallpaper.Resolve(mon);
+            _wallpaperSig = src.Signature; // what a notice from Windows is compared with (RefreshWallpaper)
             double blurPx = Math.Clamp(Settings.BlurStrength, 0, 100) * 1.3 * mon.Scale;
             var br = Board.PhysicalRect;
-            PaintBoard(Board, mon, src, ref _cornerKey);
+            using (Perf.Time("glass: board")) PaintBoard(Board, mon, src, ref _cornerKey);
             if (_second != null && SecondScreen() is { } m2) PaintBoard(_second, m2, Wallpaper.Resolve(m2), ref _cornerKey2);
 
             var cr = _clock.PhysicalRect;
-            _clock.SetGlass(UseGlass && cr.Width > 0 ? Wallpaper.RenderGlass(src, cr, blurPx) : null);
+            using (Perf.Time("glass: clock")) _clock.SetGlass(UseGlass && cr.Width > 0 ? Wallpaper.RenderGlass(src, cr, blurPx) : null);
             var kr = _clock.Calendar.PhysicalRect;
             _clock.Calendar.SetGlass(UseGlass && kr.Width > 0 ? Wallpaper.RenderGlass(src, kr, blurPx) : null);
             if (_bar != null)
@@ -842,7 +913,7 @@ public partial class App : Application
                 // the full-width bar and its calendar: the same frosted wallpaper
                 var sr = _bar.FrameRect; // the glass itself: not its gap from the edge, not the dock's room past it
                 var fr = new Int32Rect(sr.X, sr.Y, sr.Width, sr.Height);
-                _bar.SetGlass(UseGlass && fr.Width > 0 ? Wallpaper.RenderGlass(src, fr, blurPx) : null);
+                using (Perf.Time("glass: bar")) _bar.SetGlass(UseGlass && fr.Width > 0 ? Wallpaper.RenderGlass(src, fr, blurPx) : null);
                 var fk = _bar.Calendar.PhysicalRect;
                 _bar.Calendar.SetGlass(UseGlass && fk.Width > 0 ? Wallpaper.RenderGlass(src, fk, blurPx) : null);
             }
@@ -1082,7 +1153,7 @@ public partial class App : Application
             Add("Importuj z Notion (CSV/ZIP)…", () => ImportNotion());
             Add(Settings.Layer == "private" ? "Przełącz na: Praca" : "Przełącz na: Prywatne", () => SwitchLayer(Settings.Layer == "private" ? "work" : "private"));
             Add("Archiwum…", () => Board?.ShowArchive());
-            Add("Odśwież tapetę", RefreshWallpaper);
+            Add("Odśwież tapetę", () => RefreshWallpaper());
             Add("Odśwież kalendarze", RefreshCalendars);
             Add("Otwórz folder danych", () => GlassWindow.OpenUrl(Store.Folder));
             menu.Items.Add(new Separator());

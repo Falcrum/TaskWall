@@ -82,6 +82,7 @@ static class Dev
         else if (open == "summary") App.Current.Dispatcher.BeginInvoke(() => App.Board?.ShowReport(DateTime.Today, month: false), DispatcherPriority.ApplicationIdle);
         else if (open == "expand") App.Current.Dispatcher.BeginInvoke(() => App.Board?.DevExpandAll(), DispatcherPriority.ApplicationIdle);
         else if (open == "hang") { var ht = new DispatcherTimer { Interval = TimeSpan.FromSeconds(1.5) }; ht.Tick += (_, _) => { ht.Stop(); using var w = Watchdog.Step("a test hang (--open hang)"); System.Threading.Thread.Sleep(3500); }; ht.Start(); } // the watchdog notices it
+        else if (open == "hang-op") { var ht = new DispatcherTimer { Interval = TimeSpan.FromSeconds(1.5) }; ht.Tick += (_, _) => { ht.Stop(); System.Threading.Thread.Sleep(3500); }; ht.Start(); } // a hang outside the named steps: the watchdog names the timer
         else if (open == "timeline") App.Current.Dispatcher.BeginInvoke(() => App.Board?.ShowTimeline(), DispatcherPriority.ApplicationIdle);
         else if (open == "drawer") App.Current.Dispatcher.BeginInvoke(() => App.Board?.RevealBacklog(), DispatcherPriority.ApplicationIdle);
         else if (open?.StartsWith("palette") == true) App.Current.Dispatcher.BeginInvoke(() => App.Board?.DevPalette(open.Length > 8 ? open[8..] : ""), DispatcherPriority.ApplicationIdle);
