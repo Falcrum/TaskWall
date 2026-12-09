@@ -47,6 +47,9 @@ static class StackIsland
         };
     }
 
+    /// <summary>A stack's island is on screen (for the dock's journal).</summary>
+    public static bool IsOpen => _panel is { IsVisible: true };
+
     static BarPanel Panel()
     {
         if (_panel != null) return _panel;

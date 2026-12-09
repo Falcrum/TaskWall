@@ -126,5 +126,8 @@ static partial class L
     /// <summary>The bar and the dock (reliability, diagnostics).</summary>
     static readonly (string Pl, string En)[] WorkBar =
     {
+        ("Diagnostyka docka…", "Dock diagnostics…"),
+        ("Skopiowano raport docka do schowka ({0} działań) – wklej go tam, gdzie opisujesz problem.", "The dock's report is on the clipboard ({0} actions) – paste it where you describe the problem."),
+        ("Nie udało się skopiować raportu do schowka – spróbuj jeszcze raz.", "Could not copy the report to the clipboard – try again."),
     };
 }
