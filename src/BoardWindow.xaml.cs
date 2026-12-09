@@ -99,7 +99,18 @@ public partial class BoardWindow : GlassWindow
         Closed += (_, _) => { _dayTimer.Stop(); _trackTimer?.Stop(); _dayView?.StopTimers(); _timeline?.StopTimers(); };
         _syncFlash.Tick += (_, _) => { _syncFlash.Stop(); SyncText.Text = ""; };
         InitFeatures();
+        SyncHealthHost.Content = _syncHealth = new SyncIndicator();
+        _syncHealth.Saved += () => FlashSync(SyncIndicator.Flash());
     }
+
+    void FlashSync(string text)
+    {
+        SyncText.Text = text;
+        _syncFlash.Stop();
+        _syncFlash.Start();
+    }
+
+    SyncIndicator? _syncHealth;
 
     // ---------- helpers ----------
 
@@ -409,9 +420,8 @@ public partial class BoardWindow : GlassWindow
     {
         if (!quiet)
         {
-            SyncText.Text = L.T("↻ zsynchronizowano");
-            _syncFlash.Stop();
-            _syncFlash.Start();
+            _syncHealth?.Refresh();
+            FlashSync(SyncIndicator.FlashMerged());
         }
         if (_openEditors == 0) Rebuild(); // otherwise the open editor rebuilds when it closes
     }
