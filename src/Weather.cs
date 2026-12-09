@@ -21,6 +21,11 @@ public sealed class WeatherSettings
     public bool ShowRain { get; set; } = true;
     /// <summary>Show the day's top wind speed (km/h).</summary>
     public bool ShowWind { get; set; } = true;
+    /// <summary>
+    /// The weather in the days' headers: "off" (none, the bar's badge stays), "basic" (the day's icon and temperatures) or
+    /// "full" (also the rain and wind, as <see cref="ShowRain"/> / <see cref="ShowWind"/> allow).
+    /// </summary>
+    public string CellDetail { get; set; } = "full";
     [System.Text.Json.Serialization.JsonIgnore] public bool Ready => Enabled && (Latitude != 0 || Longitude != 0);
 }
 
