@@ -38,6 +38,16 @@ static partial class L
     /// <summary>The notes editor.</summary>
     static readonly (string Pl, string En)[] WorkNotes =
     {
+        // the day view's zoom and the marks of what is scrolled out of sight
+        ("Cały dzień", "Whole day"),
+        ("Pokaż godziny pracy na całą wysokość (reszta dnia nad i pod nimi, przewijana)", "Fit the working hours to the height (the rest of the day above and below them, scrolling)"),
+        ("Pokaż cały dzień, 24 godziny na całą wysokość (np. przy pracy w nocy)", "Show the whole day, 24 hours in the full height (e.g. when working at night)"),
+        ("Ctrl+kółko myszy: przybliż / oddal", "Ctrl+mouse wheel: zoom in / out"),
+        ("↑ {0} wcześniej", "↑ {0} earlier"),
+        ("↓ {0} później", "↓ {0} later"),
+        ("Kliknij, żeby przewinąć", "Click to scroll there"),
+        // the notes toolbar
+        ("Więcej narzędzi", "More tools"),
     };
 
     /// <summary>Command palette, first-run guide, shortcut hints, accessibility.</summary>

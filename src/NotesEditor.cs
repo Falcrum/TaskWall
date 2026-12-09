@@ -153,10 +153,33 @@ public sealed class NotesEditor : DockPanel
 
     // ---------- toolbar: every feature has a button; in the Markdown mode the buttons write the marks ----------
 
+    // One row, always: what doesn't fit the width goes into the "⋯" menu at its end, the rarely used first (the rank: the
+    // higher, the sooner it goes); bold, the lists, the check box and undo (rank 0) always stay. Measured from the width
+    // there is, not at fixed breakpoints.
+    readonly FitRow _bar = new() { Orientation = Orientation.Horizontal, Margin = new Thickness(0, 0, 0, 6), ClipToBounds = true };
+
+    /// <summary>A row that asks for no width of its own: it takes the width it is given (the toolbar then fits itself into it).</summary>
+    sealed class FitRow : StackPanel
+    {
+        protected override Size MeasureOverride(Size constraint) => new(0, base.MeasureOverride(constraint).Height);
+    }
+    /// <summary>The toolbar's items in order: a button (its glyph and tip for the menu), a separator (Button null) or the status.</summary>
+    readonly List<(FrameworkElement El, Button? Button, string Glyph, string Tip, int Rank)> _tools = new();
+    readonly Dictionary<FrameworkElement, double> _toolWidth = new();
+    Button? _more;
+    double _fitWidth = -1;
+    string _fitStatus = "";
+
     FrameworkElement BuildToolbar()
     {
-        var bar = new WrapPanel { Margin = new Thickness(0, 0, 0, 6) };
+        var bar = _bar;
         SetDock(bar, Dock.Top);
+        // the ranks: what goes into the "⋯" menu first (higher sooner)
+        var ranks = new Dictionary<string, int>
+        {
+            ["↷"] = 30, ["🗑"] = 29, ["⤓"] = 28, ["H4"] = 27, ["H3"] = 26, ["¶"] = 25, ["#"] = 24, ["MD"] = 23, ["Aa"] = 22, ["H2"] = 21, ["H1"] = 20,
+            ["—"] = 18, ["{ }"] = 17, ["❝"] = 16, ["Tx"] = 15, ["</>"] = 14, ["S"] = 13, ["⇤"] = 12, ["⇥"] = 11, ["🔗"] = 10, ["I"] = 9,
+        };
         Button Tool(string text, string tip, Action rich, Action? source, FontWeight? weight = null, FontStyle? style = null, TextDecorationCollection? deco = null, FontFamily? font = null, double size = 12)
         {
             var tb = new TextBlock { Text = text, FontFamily = font ?? (FontFamily)Application.Current.Resources["UiFont"], FontSize = size, FontWeight = weight ?? FontWeights.SemiBold, FontStyle = style ?? FontStyles.Normal, TextDecorations = deco };
@@ -168,9 +191,15 @@ public sealed class NotesEditor : DockPanel
                 else { rich(); _box.Focus(); }
             };
             bar.Children.Add(b);
+            _tools.Add((b, b, text, tip, ranks.TryGetValue(text, out var r) ? r : 0));
             return b;
         }
-        void Sep() => bar.Children.Add(new Border { Width = 1, Height = 14, Margin = new Thickness(4, 0, 4, 0), Background = Res("Line"), VerticalAlignment = VerticalAlignment.Center });
+        void Sep()
+        {
+            var sep = new Border { Width = 1, Height = 14, Margin = new Thickness(4, 0, 4, 0), Background = Res("Line"), VerticalAlignment = VerticalAlignment.Center };
+            bar.Children.Add(sep);
+            _tools.Add((sep, null, "", "", -1));
+        }
 
         // the two ways of writing
         foreach (var (label, tip, src) in new[] { ("Aa", L.T("Tekst sformatowany (znaki Markdown od razu formatują tekst)"), false), ("MD", L.T("Źródło Markdown (czysty tekst ze znakami)"), true) })
@@ -214,7 +243,107 @@ public sealed class NotesEditor : DockPanel
         Tool("🗑", L.T("Wyczyść notatkę tego dnia (Ctrl+Z cofa)"), ClearAll, ClearAll, FontWeights.Normal, font: Symbols, size: 11);
         _status.ToolTip = L.T("Pola wyboru zaznaczone / wszystkie i liczba słów. Alt+↑ / Alt+↓ przesuwa linię.");
         bar.Children.Add(_status);
+        _tools.Add((_status, null, "", "", 19)); // the counts go before the headings
+        _more = new Button { Style = (Style)Application.Current.Resources["IconButton"], Content = new TextBlock { Text = "⋯", FontFamily = (FontFamily)Application.Current.Resources["UiFont"], FontSize = 13, FontWeight = FontWeights.Bold }, ToolTip = L.T("Więcej narzędzi"), Padding = new Thickness(6, 2, 6, 3), Focusable = false, MinWidth = 24, Visibility = Visibility.Collapsed };
+        ToolTipService.SetInitialShowDelay(_more, 350);
+        _more.Click += (_, _) => OverflowMenu();
+        bar.Children.Add(_more);
+        bar.SizeChanged += (_, e) => { if (Math.Abs(e.NewSize.Width - e.PreviousSize.Width) > 0.5) FitToolbar(); };
         return bar;
+    }
+
+    /// <summary>
+    /// Fits the toolbar into one row: from the highest rank down, items go into the "⋯" menu until the rest (and the
+    /// "⋯" itself) fit the width; a separator shows only between two groups that both still have a button.
+    /// </summary>
+    void FitToolbar()
+    {
+        double width = _bar.ActualWidth;
+        if (width <= 0 || _more == null) return;
+        _fitWidth = width;
+        _fitStatus = _status.Text;
+        double Natural(FrameworkElement el)
+        {
+            // measured while shown (the status anew each time: its text changes); a hidden one keeps its last width
+            if (el == _status || !_toolWidth.ContainsKey(el))
+            {
+                var was = el.Visibility;
+                el.Visibility = Visibility.Visible;
+                el.Measure(new Size(double.PositiveInfinity, double.PositiveInfinity));
+                _toolWidth[el] = el.DesiredSize.Width;
+                el.Visibility = was;
+            }
+            return _toolWidth[el];
+        }
+        var hidden = new HashSet<FrameworkElement>();
+        // which separators show, and the width of all that shows
+        double Layout(bool apply)
+        {
+            double total = 0;
+            bool before = false; // a button shown since the last separator shown (or the start)
+            for (int i = 0; i < _tools.Count; i++)
+            {
+                var (el, button, _, _, rank) = _tools[i];
+                bool show;
+                if (rank == -1)
+                {
+                    // between two groups with a button still shown each
+                    bool after = false;
+                    for (int k = i + 1; k < _tools.Count && _tools[k].Rank != -1; k++) if (_tools[k].Button != null && !hidden.Contains(_tools[k].El)) { after = true; break; }
+                    show = before && after;
+                    if (show) before = false;
+                }
+                else
+                {
+                    show = !hidden.Contains(el);
+                    if (show && button != null) before = true;
+                }
+                if (show) total += Natural(el) + el.Margin.Left + el.Margin.Right;
+                if (apply) el.Visibility = show ? Visibility.Visible : Visibility.Collapsed;
+            }
+            return total;
+        }
+        double more = Natural(_more) + 2;
+        if (Layout(false) > width)
+            foreach (var (el, _, _, _, rank) in _tools.Where(t => t.Rank > 0).OrderByDescending(t => t.Rank))
+            {
+                hidden.Add(el);
+                if (Layout(false) + more <= width) break;
+            }
+        Layout(true);
+        _more.Visibility = hidden.Count > 0 ? Visibility.Visible : Visibility.Collapsed;
+    }
+
+    /// <summary>The "⋯" menu: the toolbar's hidden buttons in their order (a click does what the button does), and the counts.</summary>
+    void OverflowMenu()
+    {
+        if (_more == null) return;
+        var menu = new ContextMenu { PlacementTarget = _more, Placement = System.Windows.Controls.Primitives.PlacementMode.Bottom };
+        bool sepDue = false;
+        foreach (var (el, button, glyph, tip, rank) in _tools)
+        {
+            if (rank == -1) { sepDue = menu.Items.Count > 0; continue; }
+            if (button == null || el.Visibility == Visibility.Visible) continue;
+            if (sepDue) { menu.Items.Add(new Separator()); sepDue = false; }
+            var head = new DockPanel();
+            var g = new TextBlock { Text = glyph, Width = 30, FontWeight = FontWeights.SemiBold };
+            if (button.Content is TextBlock bt) { g.FontFamily = bt.FontFamily; g.FontStyle = bt.FontStyle; g.TextDecorations = bt.TextDecorations; }
+            head.Children.Add(g);
+            head.Children.Add(new TextBlock { Text = tip });
+            var mi = new MenuItem { Header = head };
+            // a switch shows whether it is on: the way of writing, the line numbers
+            if (_modeButtons.FirstOrDefault(m => m.Button == button) is { Button: not null } mode) mi.IsChecked = mode.Source == _source;
+            else if (button == _numbersButton) mi.IsChecked = App.Settings.NotesLineNumbers;
+            var target = button;
+            mi.Click += (_, _) => target.RaiseEvent(new RoutedEventArgs(System.Windows.Controls.Primitives.ButtonBase.ClickEvent, target));
+            menu.Items.Add(mi);
+        }
+        if (_status.Visibility != Visibility.Visible && _status.Text.Length > 0)
+        {
+            menu.Items.Add(new Separator());
+            menu.Items.Add(new MenuItem { Header = _status.Text, IsEnabled = false });
+        }
+        menu.IsOpen = true;
     }
 
     /// <summary>The source box gets new text without an undo step (Ctrl+Z never brings back another day's note).</summary>
@@ -1536,6 +1665,7 @@ public sealed class NotesEditor : DockPanel
         }
         int words = Word.Matches(text).Count;
         _status.Text = (todos > 0 ? $"✓ {done}/{todos}   " : "") + (words > 0 ? L.F("słowa: {0}", words) : "");
+        if (_status.Text.Length != _fitStatus.Length && _fitWidth > 0) FitToolbar(); // longer counts may push a button into "⋯"
     }
 
     static readonly Regex TodoLineMulti = new(@"^\s*[-*+]\s+\[( |x|X)\]", RegexOptions.Multiline | RegexOptions.Compiled);

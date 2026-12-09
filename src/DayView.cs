@@ -55,11 +55,17 @@ public sealed class DayView : Grid
     bool _scrolled;
     readonly DockPanel _left = new(), _right = new() { Margin = new Thickness(0) };
     readonly Border _notesCard = new() { CornerRadius = new CornerRadius(8), Padding = new Thickness(12, 8, 10, 8), Margin = new Thickness(2, 0, 2, 4) };
-    /// <summary>One hour: the whole day fits the height there is (no scrolling), but never so small it can't be grabbed.</summary>
-    double HourH => _scroll.ActualHeight > 0
-        ? Math.Clamp(Math.Floor((_scroll.ActualHeight - 18) / 24 * 4) / 4, Math.Round(App.Settings.FontSize * 2.2), Math.Round(App.Settings.FontSize * 6))
-        : Math.Round(App.Settings.FontSize * 3.8);
+    /// <summary>One hour's height on the line (worked out at each render, see <see cref="ComputeHourH"/>).</summary>
+    double HourH => _hourH;
+    double _hourH = 40;
     const double Gutter = 56;
+    /// <summary>The line of hours with what lies over it: the zoom switch and the "↑ 2 wcześniej" / "↓ 1 później" marks.</summary>
+    readonly Grid _axis = new();
+    readonly Button _zoom = new() { Focusable = false, HorizontalAlignment = HorizontalAlignment.Right, VerticalAlignment = VerticalAlignment.Top, Margin = new Thickness(0, 4, 22, 0), Padding = new Thickness(7, 1, 7, 2), Cursor = Cursors.Hand };
+    readonly Border _upMark = new() { HorizontalAlignment = HorizontalAlignment.Center, VerticalAlignment = VerticalAlignment.Top, Margin = new Thickness(Gutter, 4, 0, 0) };
+    readonly Border _downMark = new() { HorizontalAlignment = HorizontalAlignment.Center, VerticalAlignment = VerticalAlignment.Bottom, Margin = new Thickness(Gutter, 0, 0, 6) };
+    /// <summary>The blocks drawn last (the marks count the ones scrolled out of sight).</summary>
+    List<Block> _shown = new();
 
     static Brush Res(string key) => (Brush)Application.Current.Resources[key];
     static SolidColorBrush B(Color c) => Ui.Brush(c); // shared, frozen
@@ -89,7 +95,32 @@ public sealed class DayView : Grid
         DockPanel.SetDock(_looseBox, Dock.Top);
         left.Children.Add(_looseBox);
         _scroll.Content = _canvas;
-        left.Children.Add(_scroll);
+        _axis.Children.Add(_scroll);
+        foreach (var mark in new[] { _upMark, _downMark })
+        {
+            mark.Visibility = Visibility.Collapsed;
+            mark.Cursor = Cursors.Hand;
+            mark.CornerRadius = new CornerRadius(9);
+            mark.Padding = new Thickness(9, 1, 9, 2);
+            mark.Child = new TextBlock { FontSize = (double)Application.Current.Resources["TextXS"], FontWeight = FontWeights.SemiBold };
+            ToolTipService.SetInitialShowDelay(mark, 250);
+            bool up = mark == _upMark;
+            mark.MouseLeftButtonUp += (_, e) => { e.Handled = true; RevealHidden(up); };
+            _axis.Children.Add(mark);
+        }
+        // the zoom: the working hours fill the height (the rest scrolls) or the whole day does
+        _zoom.Click += (_, _) => SetFullDay(!App.Settings.DayViewFullDay);
+        ToolTipService.SetInitialShowDelay(_zoom, 250);
+        _axis.Children.Add(_zoom);
+        left.Children.Add(_axis);
+        _scroll.ScrollChanged += (_, _) => UpdateMarks();
+        // Ctrl+wheel over the line: up zooms in to the working hours, down out to the whole day
+        _scroll.PreviewMouseWheel += (_, e) =>
+        {
+            if (!Keyboard.Modifiers.HasFlag(ModifierKeys.Control)) return;
+            e.Handled = true;
+            SetFullDay(e.Delta < 0);
+        };
         Children.Add(At2(left, 0));
 
         Children.Add(At2(new Border { Width = 1, Background = Res("Line"), HorizontalAlignment = HorizontalAlignment.Center }, 1));
@@ -282,7 +313,9 @@ public sealed class DayView : Grid
         var breaks = store.Breaks(Key(_date));
         for (int i = 0; i < breaks.Count; i++) list.Add(new Block(breaks[i].Start, breaks[i].End, "break", new BreakRef(i, breaks[i]), false));
 
-        // side by side where they overlap
+        // side by side where they overlap – as drawn: a short block is at least a line high, so it may reach into the next one
+        var minLen = TimeSpan.FromHours((MinBlockH + 2) / HourH);
+        TimeSpan End(Block b) => b.To - b.From < minLen ? b.From + minLen : b.To;
         var sorted = list.OrderBy(b => b.From).ThenByDescending(b => b.To).ToList();
         var result = new List<Block>();
         var cluster = new List<(Block B, int Lane)>();
@@ -299,13 +332,123 @@ public sealed class DayView : Grid
         {
             if (cluster.Count > 0 && b.From >= clusterEnd) Close();
             int lane = ends.FindIndex(e => e <= b.From);
-            if (lane < 0) { lane = ends.Count; ends.Add(b.To); } else ends[lane] = b.To;
+            if (lane < 0) { lane = ends.Count; ends.Add(End(b)); } else ends[lane] = End(b);
             cluster.Add((b, lane));
-            if (b.To > clusterEnd || cluster.Count == 1) clusterEnd = cluster.Max(x => x.B.To);
+            clusterEnd = cluster.Max(x => End(x.B));
         }
         Close();
         return result;
     }
+
+    // ---------- the zoom: the working hours fill the height, or the whole day does ----------
+
+    /// <summary>
+    /// One hour's height. The whole day: 24 hours fit the height there is (no scrolling), but never so small it can't be
+    /// grabbed. The working hours (the default): they and an hour around them fit the height, the rest of the day is
+    /// still there above and below them (scrolling) – never smaller than in the whole day.
+    /// </summary>
+    double ComputeHourH()
+    {
+        double fs = App.Settings.FontSize;
+        if (_scroll.ActualHeight <= 0) return Math.Round(fs * 3.8);
+        double avail = _scroll.ActualHeight - 18, min = Math.Round(fs * 2.2);
+        double full = Math.Clamp(Math.Floor(avail / 24 * 4) / 4, min, Math.Round(fs * 6));
+        if (App.Settings.DayViewFullDay) return full;
+        var (a, b) = FocusHours();
+        return Math.Max(full, Math.Clamp(Math.Floor(avail / (b - a).TotalHours * 4) / 4, min, Math.Round(fs * 12)));
+    }
+
+    /// <summary>
+    /// What the "working hours" zoom fits into the height: the day's working hours (with its overtime) and about an hour
+    /// before and after them; a day without either: 8–18.
+    /// </summary>
+    (TimeSpan From, TimeSpan To) FocusHours()
+    {
+        var overtime = _host.Store().Overtime(Key(_date));
+        TimeSpan a, b;
+        if (HasRegularHours()) (a, b) = WorkHours();
+        else if (overtime.Count > 0) (a, b) = (overtime[0].Start, overtime[0].End);
+        else return (TimeSpan.FromHours(8), TimeSpan.FromHours(18));
+        foreach (var (s, e) in overtime) { if (s < a) a = s; if (e > b) b = e; }
+        var hour = TimeSpan.FromHours(1);
+        a = a > hour ? TimeSpan.FromHours(Math.Floor((a - hour).TotalHours)) : TimeSpan.Zero;
+        b = b < TimeSpan.FromHours(23) ? TimeSpan.FromHours(Math.Ceiling((b + hour).TotalHours)) : TimeSpan.FromHours(24);
+        // never less than four hours (a short overtime evening still reads as part of a day)
+        if (b - a < TimeSpan.FromHours(4)) { b = a + TimeSpan.FromHours(4); if (b > TimeSpan.FromHours(24)) (a, b) = (TimeSpan.FromHours(20), TimeSpan.FromHours(24)); }
+        return (a, b);
+    }
+
+    /// <summary>The whole day or the working hours (the switch on the line, Ctrl+wheel): remembered, and the line scrolls to them again.</summary>
+    void SetFullDay(bool full)
+    {
+        if (App.Settings.DayViewFullDay == full) return;
+        App.Settings.DayViewFullDay = full;
+        SettingsStore.Save(App.Settings);
+        _scrolled = false;
+        Render();
+        if (Anim.On) _canvas.BeginAnimation(OpacityProperty, new System.Windows.Media.Animation.DoubleAnimation(0.4, 1, TimeSpan.FromMilliseconds(Anim.Base)) { EasingFunction = Anim.EaseOut });
+    }
+
+    /// <summary>The switch shows where it goes: "Cały dzień" from the working hours, "Godziny pracy" from the whole day.</summary>
+    void UpdateZoomButton()
+    {
+        bool full = App.Settings.DayViewFullDay;
+        _zoom.Style = (Style)Application.Current.Resources["LinkButton"];
+        _zoom.Background = B(Th.Panel(0xE6));
+        _zoom.BorderThickness = new Thickness(0);
+        _zoom.Content = new TextBlock { Text = (full ? "⤡  " : "⤢  ") + (full ? L.T("Godziny pracy") : L.T("Cały dzień")), FontSize = (double)Application.Current.Resources["TextXS"], FontWeight = FontWeights.SemiBold };
+        _zoom.ToolTip = full
+            ? L.T("Pokaż godziny pracy na całą wysokość (reszta dnia nad i pod nimi, przewijana)") + "\n" + L.T("Ctrl+kółko myszy: przybliż / oddal")
+            : L.T("Pokaż cały dzień, 24 godziny na całą wysokość (np. przy pracy w nocy)") + "\n" + L.T("Ctrl+kółko myszy: przybliż / oddal");
+    }
+
+    /// <summary>
+    /// "↑ 2 wcześniej" / "↓ 1 później" over the line's edges: meetings, events, alarms and tasks scrolled out of sight
+    /// (nothing on the day is hidden silently); a click scrolls to the nearest of them.
+    /// </summary>
+    void UpdateMarks()
+    {
+        double top = _scroll.VerticalOffset, bottom = top + _scroll.ViewportHeight;
+        var real = _shown.Where(b => b.Source is not BreakRef).ToList();
+        var above = real.Where(b => Y(b.To) <= top + 4).OrderBy(b => b.From).ToList();
+        var below = real.Where(b => Y(b.From) >= bottom - 4).OrderBy(b => b.From).ToList();
+        void Set(Border mark, List<Block> list, string text)
+        {
+            if (list.Count == 0 || _scroll.ViewportHeight <= 0) { mark.Visibility = Visibility.Collapsed; return; }
+            mark.Visibility = Visibility.Visible;
+            mark.Background = B(Th.Panel(0xEE));
+            mark.BorderBrush = B(A(((SolidColorBrush)Res("AccentBrush")).Color, 0x90));
+            mark.BorderThickness = new Thickness(1);
+            var tb = (TextBlock)mark.Child;
+            tb.Text = text;
+            tb.Foreground = Res("Fg");
+            mark.ToolTip = string.Join("\n", list.Take(8).Select(b => Hhmm(b.From) + "  " + BlockName(b)))
+                + (list.Count > 8 ? "\n…" : "") + "\n" + L.T("Kliknij, żeby przewinąć");
+        }
+        Set(_upMark, above, L.F("↑ {0} wcześniej", above.Count));
+        Set(_downMark, below, L.F("↓ {0} później", below.Count));
+    }
+
+    /// <summary>Scrolls to the nearest block out of sight above (<paramref name="up"/>) or below.</summary>
+    void RevealHidden(bool up)
+    {
+        double top = _scroll.VerticalOffset, bottom = top + _scroll.ViewportHeight;
+        var real = _shown.Where(b => b.Source is not BreakRef);
+        if (up && real.Where(b => Y(b.To) <= top + 4).OrderByDescending(b => b.To).FirstOrDefault() is { } a)
+            _scroll.ScrollToVerticalOffset(Math.Max(0, Y(a.From) - HourH * 0.5));
+        else if (!up && real.Where(b => Y(b.From) >= bottom - 4).OrderBy(b => b.From).FirstOrDefault() is { } z)
+            _scroll.ScrollToVerticalOffset(Math.Max(0, Math.Min(Y(z.From) - HourH * 0.5, Y(z.To) + HourH * 0.5 - _scroll.ViewportHeight)));
+    }
+
+    static string BlockName(Block b) => b.Source switch
+    {
+        Alarm a => a.Text.Length > 0 ? a.Text : a.IsMeeting ? L.T("Spotkanie") : L.T("Alarm"),
+        CalEvent ev => ev.Title,
+        TaskItem t => TaskName(t),
+        _ => "",
+    };
+
+    static string TaskName(TaskItem t) { TaskItem.Tags(t.Text, out var rest); return rest.Length > 0 ? rest : t.Text; }
 
     double Y(TimeSpan t) => t.TotalHours * HourH + 8;
     TimeSpan T(double y) => TimeSpan.FromMinutes(Math.Clamp(Math.Round((y - 8) / HourH * 60 / 15) * 15, 0, 24 * 60));
@@ -314,6 +457,8 @@ public sealed class DayView : Grid
     {
         using var watch = Watchdog.Step("drawing the day view");
         RenderLoose();
+        _hourH = ComputeHourH();
+        UpdateZoomButton();
         double w = _canvas.ActualWidth;
         if (w <= 0) { _canvas.Height = 24 * HourH + 16; return; }
         _canvas.Children.Clear();
@@ -416,7 +561,8 @@ public sealed class DayView : Grid
             WorkHandle(overtime[i].End, false, area, i);
         }
 
-        foreach (var b in Blocks()) DrawBlock(b, area);
+        _shown = Blocks();
+        foreach (var b in _shown) DrawBlock(b, area);
 
         // now
         if (_date == DateTime.Today)
@@ -435,12 +581,24 @@ public sealed class DayView : Grid
         if (!_scrolled && _scroll.ActualHeight > 0)
         {
             _scrolled = true;
-            var start = regular ? ws : overtime.Count > 0 ? overtime[0].Start : TimeSpan.FromHours(9);
-            var first = _date == DateTime.Today ? TimeSpan.FromTicks(Math.Min(DateTime.Now.TimeOfDay.Ticks, start.Ticks)) : start;
-            _scroll.ScrollToVerticalOffset(Math.Max(0, Y(first) - HourH * 0.75));
+            if (App.Settings.DayViewFullDay)
+            {
+                var start = regular ? ws : overtime.Count > 0 ? overtime[0].Start : TimeSpan.FromHours(9);
+                var first = _date == DateTime.Today ? TimeSpan.FromTicks(Math.Min(DateTime.Now.TimeOfDay.Ticks, start.Ticks)) : start;
+                _scroll.ScrollToVerticalOffset(Math.Max(0, Y(first) - HourH * 0.75));
+            }
+            else
+            {
+                // the working hours fill the view; working at night, the view goes to the hour it is now instead
+                var (fa, fb) = FocusHours();
+                double to = Y(fa) - 4;
+                if (_date == DateTime.Today && DateTime.Now.TimeOfDay is var now && (now < fa || now > fb)) to = Y(now) - HourH * 0.75;
+                _scroll.ScrollToVerticalOffset(Math.Max(0, to));
+            }
         }
         foreach (var el in _canvas.Children.OfType<FrameworkElement>()) if (el.ToolTip != null) ToolTipService.SetInitialShowDelay(el, 250);
         _enter = false;
+        UpdateMarks();
     }
 
     static string Hhmm(TimeSpan t) => t >= TimeSpan.FromHours(24) ? "24:00" : t.ToString(@"hh\:mm");
@@ -562,10 +720,24 @@ public sealed class DayView : Grid
         _canvas.Children.Add(At(pill, Gutter + area - Math.Max(66, pill.DesiredSize.Width + 4), Y(at) - (start ? 0 : 16)));
     }
 
+    /// <summary>
+    /// A meeting's, event's or alarm's name; on a block too low for a second line its time goes before the name
+    /// ("10:00–10:30  Daily"), so a short meeting still says when it is.
+    /// </summary>
+    static void TitleWithTime(TextBlock title, string name, string time, double h, Brush timeBrush)
+    {
+        if (h >= 34) { title.Text = name; return; }
+        title.Inlines.Add(new Run(time + "  ") { FontWeight = FontWeights.SemiBold, Foreground = timeBrush });
+        title.Inlines.Add(new Run(name));
+    }
+
+    /// <summary>The lowest a block is drawn: one line of its text (a 15-minute meeting still shows its time and name).</summary>
+    static double MinBlockH => Math.Ceiling((App.Settings.FontSize - 0.5) * 1.36 + 8);
+
     void DrawBlock(Block b, double area)
     {
         double laneW = area / b.Lanes;
-        double x = Gutter + b.Lane * laneW, y = Y(b.From), h = Math.Max(18, Y(b.To) - Y(b.From) - 2);
+        double x = Gutter + b.Lane * laneW, y = Y(b.From), h = Math.Max(MinBlockH, Y(b.To) - Y(b.From) - 2);
         var store = _host.Store();
         var card = new Border { Width = Math.Max(20, laneW - 4), Height = h, CornerRadius = new CornerRadius(4), BorderThickness = new Thickness(1), ClipToBounds = true };
         var stack = new StackPanel { Margin = new Thickness(8, 3, 6, 2) };
@@ -582,16 +754,17 @@ public sealed class DayView : Grid
                 var col = a.IsMeeting ? Violet : Amber;
                 card.Background = B(A(col, 0x2A));
                 card.BorderBrush = B(A(col, 0x70));
-                title.Text = (a.IsMeeting ? "" : "⏰ ") + (a.Text.Length > 0 ? a.Text : a.IsMeeting ? L.T("Spotkanie") : L.T("Alarm"));
+                var alarmName = (a.IsMeeting ? "" : "⏰ ") + (a.Text.Length > 0 ? a.Text : a.IsMeeting ? L.T("Spotkanie") : L.T("Alarm"));
                 sub.Text = a.IsMeeting ? range + "  ·  " + BoardWindow.Hours((b.To - b.From).TotalHours) : a.Time;
+                TitleWithTime(title, alarmName, a.IsMeeting ? range : a.Time, h, Tx(col));
                 card.Cursor = Cursors.Hand;
-                card.ToolTip = $"{title.Text}\n{sub.Text}" + (a.Once ? "" : "\n" + a.RepeatLabel) + "\n" + L.T("Kliknij, żeby zmienić");
+                card.ToolTip = $"{alarmName}\n{sub.Text}" + (a.Once ? "" : "\n" + a.RepeatLabel) + "\n" + L.T("Kliknij, żeby zmienić");
                 card.MouseLeftButtonUp += (_, e) => { e.Handled = true; _host.OpenAlarm(a, _date); };
                 break;
             case CalEvent ev:
                 card.Background = B(A(Violet, 0x22));
                 card.BorderBrush = B(A(Violet, 0x60));
-                title.Text = ev.Title;
+                TitleWithTime(title, ev.Title, range, h, Tx(Violet));
                 sub.Text = range + (ev.Location != null ? "  ·  " + ev.Location : "");
                 card.ToolTip = $"{ev.Title}\n{ev.TimeText}" + (ev.Location != null ? $"\n{ev.Location}" : "") + $"\n{ev.Feed}";
                 break;
@@ -703,6 +876,7 @@ public sealed class DayView : Grid
         {
             stack.Children.Add(title);
             if (h >= 34) stack.Children.Add(sub);
+            else if (b.Source is not BreakRef) { stack.Margin = new Thickness(8, 0, 6, 0); stack.VerticalAlignment = VerticalAlignment.Center; } // one line: in the middle
         }
         else if (h < 34) sub.Visibility = Visibility.Collapsed;
         _canvas.Children.Add(At(card, x + 2, y + 1));
