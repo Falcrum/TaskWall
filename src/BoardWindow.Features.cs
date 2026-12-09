@@ -64,6 +64,14 @@ public partial class BoardWindow
         _syncDot = new System.Windows.Shapes.Ellipse { Width = 6, Height = 6, HorizontalAlignment = HorizontalAlignment.Right, VerticalAlignment = VerticalAlignment.Bottom, Margin = new Thickness(0, 0, -2, -2), IsHitTestVisible = false };
         syncHost.Children.Add(_syncDot);
         SyncButton.Content = syncHost;
+        if (SyncButton.ContextMenu == null)
+        {
+            var sm = new ContextMenu();
+            var state = new MenuItem { Header = L.T("Stan synchronizacji…") };
+            state.Click += (_, _) => App.Instance.ShowSettings("accounts");
+            sm.Items.Add(state);
+            SyncButton.ContextMenu = sm;
+        }
         _syncSpinner = spinner;
         var layer = new StackPanel { Orientation = Orientation.Horizontal };
         layer.Children.Add(Icons.Layers());
@@ -106,7 +114,8 @@ public partial class BoardWindow
         }
         string T(DateTime? t) => t is { } v ? (v.Date == DateTime.Today ? v.ToString("HH:mm:ss") : v.ToString("ddd HH:mm", Pl)) : "—";
         var notion = S.AccountFor(S.Layer).Notion;
-        var tip = L.F("Synchronizacja: {0}", App.AccountName(S.Layer)) + "\n" + st.Folder
+        var level = SyncIndicator.LevelOf(st);
+        var tip = SyncIndicator.Health(st) + "\n\n" + L.F("Synchronizacja: {0}", App.AccountName(S.Layer)) + "\n" + st.Folder
             + (SettingsStore.DriveLabel(st.Folder) is { Length: > 0 } drive ? "\n" + L.F("Dysk: {0}", drive) : "")
             + "\n" + L.F("Zadań w danych: {0} (w archiwum {1})", st.Data.Tasks.Count(t => !t.Archived), st.Data.Tasks.Count(t => t.Archived))
             + "\n\n" + L.F("Zapisano: {0}", T(st.LastSaved))
@@ -116,13 +125,20 @@ public partial class BoardWindow
             + (notion.Configured ? "\n" + L.F("Notion: {0}", notion.LastResult ?? "—") : "")
             + (st.Offline != null ? "\n\n⚠ " + L.F("Czekam na folder {0} – do tego czasu tablica pracuje na kopii z tego komputera; zmiany trafią do folderu, gdy się pojawi.", st.Offline) : "")
             + (st.LastError != null ? "\n\n⚠ " + st.LastError : "")
-            + "\n\n" + L.T("Kliknij, żeby zsynchronizować teraz");
+            + "\n\n" + L.T("Kliknij, żeby zsynchronizować teraz")
+            + "\n" + L.T("Prawy przycisk: Stan synchronizacji… (Ustawienia → Konta)");
         SyncButton.ToolTip = tip;
-        bool error = st.LastError != null || st.Offline != null || notion.LastResult?.Contains(L.T("błąd")) == true;
+        bool error = level == SyncIndicator.Level.Error || st.Offline != null || notion.LastResult?.Contains(L.T("błąd")) == true;
         SyncButton.Foreground = st.Syncing || App.Instance.NotionRunning || rot.HasAnimatedProperties ? Res("AccentBrush") // in the accent while it works
             : error ? B(Color.FromRgb(0xF2, 0x6D, 0x6D)) : Res("FgDim");
         if (_syncDot != null)
-            _syncDot.Fill = B(error && st.Offline == null ? Color.FromRgb(0xF2, 0x6D, 0x6D) : st.Offline != null ? Color.FromRgb(0xE8, 0xA2, 0x3A) : TaskMarks.DoneGreen);
+        {
+            // the health level (green / amber / red); the size differs too, so the colour isn't the only signal
+            bool red = level == SyncIndicator.Level.Error || (error && st.Offline == null);
+            bool amber = !red && (level == SyncIndicator.Level.Waiting || st.Offline != null);
+            _syncDot.Fill = B(red ? Color.FromRgb(0xF2, 0x6D, 0x6D) : amber ? Color.FromRgb(0xE8, 0xA2, 0x3A) : TaskMarks.DoneGreen);
+            _syncDot.Width = _syncDot.Height = red || amber ? 7 : 6;
+        }
     }
 
     System.Windows.Shapes.Ellipse? _syncDot;
@@ -195,8 +211,10 @@ public partial class BoardWindow
         DrawerLockButton.Foreground = S.DrawerLocked ? Res("AccentBrush") : Res("FgDim");
         DrawerLockButton.ToolTip = S.DrawerLocked
             ? L.T("Przypięty: panel zostaje otwarty przy przeciąganiu i klikaniu na tablicy. Kliknij, żeby odpiąć.")
-            : L.T("Przypnij panel, żeby nie chował się przy przeciąganiu zadań na dni");
+            : L.T("Przypnij panel – zostaje otwarty");
     }
+
+    void DrawerClose_Click(object sender, RoutedEventArgs e) => SetDrawer(false);
 
     void InitFeatures()
     {
@@ -665,9 +683,13 @@ public partial class BoardWindow
             if (!_drawerOpen && !DrawerShift.HasAnimatedProperties) DrawerShift.X = DrawerWidth() + 30;
             BacklogPanel.Visibility = _drawerOpen || DrawerShift.HasAnimatedProperties ? Visibility.Visible : Visibility.Collapsed;
             UpdateDrawerGlass();
+            DrawerShadow.Visibility = Visibility.Visible;
+            DrawerCloseButton.Visibility = Visibility.Visible;
         }
         else
         {
+            DrawerShadow.Visibility = Visibility.Collapsed;
+            DrawerCloseButton.Visibility = Visibility.Collapsed;
             BacklogColumn.Width = new GridLength(_pinnedVisible ? S.BacklogWidth : 0);
             Grid.SetColumn(BacklogPanel, 1);
             Grid.SetColumnSpan(BacklogPanel, 1);

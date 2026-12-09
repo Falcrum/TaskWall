@@ -550,7 +550,7 @@ public sealed class TimelineView : Grid
                     dock.Children.Add(one);
                     _bars.Children.Add(At(new Border
                     {
-                        Width = Math.Max(10, w - 6), Height = RowHeight - 14, CornerRadius = new CornerRadius(4), Padding = new Thickness(6, 0, 4, 0),
+                        Width = Math.Max(10, w - 6), Height = RowHeight - 14, CornerRadius = new CornerRadius(4), Padding = new Thickness(6 + Math.Min(Math.Max(0, -(X(d) + 3)), Math.Max(0, w - 66)), 0, 4, 0),
                         Background = B(A(violet, 0x40)), BorderBrush = B(A(violet, 0xC0)), BorderThickness = new Thickness(2.5, 0, 0, 0), ToolTip = tipAll, Child = dock,
                     }, X(d) + 3, 16));
                     continue;
@@ -562,7 +562,7 @@ public sealed class TimelineView : Grid
                     var m = more ? null : day[k];
                     var pill = new Border
                     {
-                        Width = Math.Max(10, w - 6), Height = RowHeight - 14, CornerRadius = new CornerRadius(4), Padding = new Thickness(6, 0, 4, 0),
+                        Width = Math.Max(10, w - 6), Height = RowHeight - 14, CornerRadius = new CornerRadius(4), Padding = new Thickness(6 + Math.Min(Math.Max(0, -(X(d) + 3)), Math.Max(0, w - 66)), 0, 4, 0),
                         Background = B(A(violet, m?.Own == true ? (byte)0x4A : (byte)0x30)), BorderBrush = B(A(violet, 0xC0)), BorderThickness = new Thickness(2.5, 0, 0, 0),
                         ToolTip = more ? tipAll : Line1(m!) + "\n" + d.ToString("dddd d MMM", pl),
                     };
@@ -599,7 +599,7 @@ public sealed class TimelineView : Grid
                 var head = new Border
                 {
                     CornerRadius = new CornerRadius(4), Padding = new Thickness(6, 0, 7, 1), Background = B(A(gc, 0x26)), Child = GroupLabel(gh, gc), Cursor = Cursors.Hand,
-                    ToolTip = (gh.Folded ? L.T("Rozwiń grupę") : L.T("Zwiń grupę")) + "\n" + L.F("{0} zadań, zrobione {1}", gh.Count, gh.Done),
+                    ToolTip = (gh.Folded ? L.T("Rozwiń grupę") : L.T("Zwiń grupę")) + "\n" + L.F("Zrobione {0} z {1} zadań w grupie", gh.Done, gh.Count),
                 };
                 var key = gh.Name;
                 head.MouseLeftButtonDown += (_, e) =>
@@ -636,7 +636,7 @@ public sealed class TimelineView : Grid
     {
         var label = new TextBlock { FontSize = 9.5, FontWeight = FontWeights.Bold, Foreground = Tx(gc) };
         label.Inlines.Add(new System.Windows.Documents.Run((gh.Folded ? "▸  " : "▾  ") + L.Up(GroupName(gh))));
-        label.Inlines.Add(new System.Windows.Documents.Run($"   {gh.Count}" + (gh.Done > 0 ? $" · {gh.Done} ✓" : "")) { FontWeight = FontWeights.Normal, Foreground = Res("FgFaint") });
+        label.Inlines.Add(new System.Windows.Documents.Run("   " + (gh.Done > 0 ? L.F("{0} z {1} zrobione", gh.Done, gh.Count) : gh.Count.ToString())) { FontWeight = FontWeights.Normal, Foreground = Res("FgFaint") });
         return label;
     }
 
@@ -676,7 +676,7 @@ public sealed class TimelineView : Grid
                 };
             }
             var gc = GroupColor(cur);
-            _sticky.Child = new Border { CornerRadius = new CornerRadius(4), Padding = new Thickness(6, 0, 7, 1), Background = B(A(gc, 0x26)), BorderBrush = B(A(gc, 0x70)), BorderThickness = new Thickness(1), Child = GroupLabel(cur, gc) };
+            _sticky.Child = new Border { CornerRadius = new CornerRadius(4), Padding = new Thickness(6, 0, 7, 1), Background = B(A(gc, 0x26)), BorderBrush = B(A(gc, 0x70)), BorderThickness = new Thickness(1), Child = GroupLabel(cur, gc), ToolTip = L.F("Zrobione {0} z {1} zadań w grupie", cur.Done, cur.Count) };
             _stickyFor = cur.Name;
         }
         _stickyHead = cur;

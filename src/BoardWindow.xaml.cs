@@ -101,8 +101,12 @@ public partial class BoardWindow : GlassWindow
         Closed += (_, _) => { _dayTimer.Stop(); _trackTimer?.Stop(); _dayView?.StopTimers(); _timeline?.StopTimers(); };
         _syncFlash.Tick += (_, _) => { _syncFlash.Stop(); SyncText.Text = ""; };
         InitFeatures();
-        SyncHealthHost.Content = _syncHealth = new SyncIndicator();
+        // the health watcher has no visual: it repaints the sync button's dot / tip and raises the brief "saved" message
+        _syncHealth = new SyncIndicator();
         _syncHealth.Saved += () => FlashSync(SyncIndicator.Flash());
+        _syncHealth.Tick += UpdateSyncIcon;
+        Loaded += (_, _) => _syncHealth.Start();
+        Closed += (_, _) => _syncHealth.Stop();
     }
 
     void FlashSync(string text)
@@ -422,7 +426,7 @@ public partial class BoardWindow : GlassWindow
     {
         if (!quiet)
         {
-            _syncHealth?.Refresh();
+            _syncHealth?.Check();
             FlashSync(SyncIndicator.FlashMerged());
         }
         if (_openEditors == 0) Rebuild(); // otherwise the open editor rebuilds when it closes
