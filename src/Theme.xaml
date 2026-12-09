@@ -352,15 +352,18 @@
         <Setter Property="Foreground" Value="{StaticResource Fg}"/>
         <Setter Property="MinWidth" Value="140"/>
         <Setter Property="Height" Value="28"/>
+        <!-- the field: the theme's by default; a view on the glass may give it its own (translucent) brushes -->
+        <Setter Property="Background" Value="{StaticResource Field}"/>
+        <Setter Property="BorderBrush" Value="{StaticResource FieldBorder}"/>
         <Setter Property="Template">
             <Setter.Value>
                 <ControlTemplate TargetType="ComboBox">
                     <Grid>
-                        <ToggleButton Focusable="False" ClickMode="Press"
+                        <ToggleButton Focusable="False" ClickMode="Press" Background="{TemplateBinding Background}" BorderBrush="{TemplateBinding BorderBrush}"
                                       IsChecked="{Binding IsDropDownOpen, Mode=TwoWay, RelativeSource={RelativeSource TemplatedParent}}">
                             <ToggleButton.Template>
                                 <ControlTemplate TargetType="ToggleButton">
-                                    <Border x:Name="B" Background="{StaticResource Field}" BorderBrush="{StaticResource FieldBorder}" BorderThickness="1" CornerRadius="6">
+                                    <Border x:Name="B" Background="{TemplateBinding Background}" BorderBrush="{TemplateBinding BorderBrush}" BorderThickness="1" CornerRadius="6">
                                         <TextBlock Text="&#xE70D;" FontFamily="{StaticResource IconFont}" FontSize="9" HorizontalAlignment="Right"
                                                    VerticalAlignment="Center" Margin="0,0,9,0" Foreground="{StaticResource FgDim}"/>
                                     </Border>

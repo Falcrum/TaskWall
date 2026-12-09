@@ -67,9 +67,13 @@ public sealed class TimelineView : Grid
     double _dragLeft;
     bool _dragged;
 
-    sealed record Item(TaskItem Task, DateTime Start, DateTime Current, DateTime End, int Row, string Group, int Workdays);
-    sealed record GroupHead(string Name, int Row, int Count, int Done, bool Folded);
+    /// <summary>A task on its row; <see cref="NextStart"/>: where the next task on the same row begins (how far a name written
+    /// after a short bar may run).</summary>
+    sealed record Item(TaskItem Task, DateTime Start, DateTime Current, DateTime End, int Row, string Group, int Workdays, DateTime? NextStart = null);
+    /// <summary>A group's header: its first row and how many rows (lanes) its tasks take.</summary>
+    sealed record GroupHead(string Name, int Row, int Count, int Done, bool Folded, int Lanes);
     readonly List<GroupHead> _groupHeads = new();
+    static readonly Color WeekendRed = Color.FromRgb(0xF2, 0x6D, 0x6D); // days off, as on the board
 
     static TimelineSettings S => App.Settings.Timeline;
     static Brush Res(string key) => (Brush)Application.Current.Resources[key];
@@ -119,7 +123,9 @@ public sealed class TimelineView : Grid
         _scroll.Content = host;
         body.Children.Add(_scroll);
         body.Children.Add(_overlay);        // the "today" line on top
+        body.Children.Add(_sticky);         // the header of the group scrolled through, pinned at the top
         Children.Add(body);
+        _scroll.ScrollChanged += (_, e) => { if (e.VerticalChange != 0 || e.ViewportHeightChange != 0) UpdateSticky(); };
 
         _renderSoon.Tick += (_, _) => { _renderSoon.Stop(); Render(); };
         SizeChanged += (_, _) => Render();
@@ -273,8 +279,7 @@ public sealed class TimelineView : Grid
         {
             // each group: its header (name, how many, how many done); folded = the header alone
             bool folded = S.Group != "none" && S.Folded?.Contains(g.Key) == true;
-            _groupHeads.Add(new GroupHead(g.Key, row, g.Count(), g.Count(x => x.T.Done), folded));
-            if (folded) { row += 1; continue; }
+            if (folded) { _groupHeads.Add(new GroupHead(g.Key, row, g.Count(), g.Count(x => x.T.Done), true, 1)); row += 1; continue; }
             var ends = new List<DateTime>();
             foreach (var x in g)
             {
@@ -283,9 +288,18 @@ public sealed class TimelineView : Grid
                 if (lane < 0) { lane = ends.Count; ends.Add(reach); } else ends[lane] = reach;
                 items.Add(new Item(x.T, x.Start, x.Current, x.End, row + lane, g.Key, x.Workdays));
             }
+            _groupHeads.Add(new GroupHead(g.Key, row, g.Count(), g.Count(x => x.T.Done), false, Math.Max(1, ends.Count)));
             row += Math.Max(1, ends.Count) + (S.Group == "none" ? 0 : 1); // a gap row under each group (its label sits in it)
         }
-        _items = items.OrderBy(i => i.Row).ToList(); // sorted once here, not on every pan frame
+        // each task learns where the next one on its row begins (a name written after a short bar stops before it)
+        var linked = new List<Item>(items.Count);
+        foreach (var onRow in items.GroupBy(i => i.Row))
+        {
+            var byStart = onRow.OrderBy(i => i.Start).ToList();
+            for (int k = 0; k < byStart.Count; k++) linked.Add(byStart[k] with { NextStart = k + 1 < byStart.Count ? byStart[k + 1].Start : null });
+        }
+        _items = linked.OrderBy(i => i.Row).ToList(); // sorted once here, not on every pan frame
+        _stickyFor = null;
         _contentHeight = (row + 1) * RowHeight;
         Render();
     }
@@ -393,9 +407,10 @@ public sealed class TimelineView : Grid
                 _days.Children.Add(At(new Rectangle { Width = 1, Height = 4000, Fill = B(Th.Ink(monthStart ? (byte)0x30 : weekStart ? (byte)(Th.Light ? 0x22 : 0x18) : (byte)(Th.Light ? 0x14 : 0x0C))) }, x, 0));
         }
 
-        // days off: a light hatch (it shouldn't compete with the bars); today: a soft band in the accent
+        // days off: tinted in the board's weekend red and lightly hatched (neither competes with the bars); today: a band in the accent
         _days.Children.Insert(0, new Rectangle { Width = width, Height = 4000, Fill = MakeHatch(Th.Ink(Th.Light ? (byte)0x1C : (byte)0x0E)), Clip = offDays });
-        _days.Children.Add(At(new Rectangle { Width = w, Height = 4000, Fill = B(A(((SolidColorBrush)Res("AccentBrush")).Color, 0x12)) }, X(DateTime.Today), 0));
+        _days.Children.Insert(0, new Rectangle { Width = width, Height = 4000, Fill = B(A(WeekendRed, Th.Light ? (byte)0x0E : (byte)0x0B)), Clip = offDays });
+        _days.Children.Add(At(new Rectangle { Width = w, Height = 4000, Fill = B(A(((SolidColorBrush)Res("AccentBrush")).Color, 0x1C)) }, X(DateTime.Today), 0));
         foreach (var (mc, g) in marked)
             _days.Children.Add(new Rectangle { Width = width, Height = 4000, Fill = MakeHatch(A(mc, 0x60)), Clip = g });
 
@@ -421,14 +436,17 @@ public sealed class TimelineView : Grid
         {
             var d = Origin.AddDays(first + i);
             double x = X(d);
-            bool today = d == DateTime.Today;
+            bool today = d == DateTime.Today, off = DayOff(d);
+            // days off: their header cell tinted like the board's weekend days (the column under it too)
+            if (off && w >= 8) _header.Children.Add(At(new Rectangle { Width = w, Height = DateRows - 17, Fill = B(A(WeekendRed, Th.Light ? (byte)0x14 : (byte)0x10)) }, x, 17));
             if (w >= 22)
             {
+                // "8 WT", bold and upper case like the week view's day headers; wide: "8 GRUDNIA, WTOREK"; narrow: the day alone
                 var label = new TextBlock
                 {
-                    Text = w >= 200 ? d.ToString("dddd d MMMM", pl) : w >= 34 ? $"{d.Day}{pl.DateTimeFormat.GetAbbreviatedDayName(d.DayOfWeek).TrimEnd('.')}" : d.Day.ToString(),
-                    FontSize = 10, Width = w, TextAlignment = TextAlignment.Center, FontWeight = today ? FontWeights.Bold : FontWeights.Normal,
-                    Foreground = today ? Brushes.White : DayOff(d) ? B(A(Color.FromRgb(0xF2, 0x6D, 0x6D), 0xC0)) : Res("FgFaint"),
+                    Text = w >= 200 ? L.Up(d.ToString("d MMMM, dddd", pl)) : w >= 40 ? $"{d.Day} {L.Up(pl.DateTimeFormat.GetAbbreviatedDayName(d.DayOfWeek).TrimEnd('.'))}" : d.Day.ToString(),
+                    FontSize = 10.5, Width = w, TextAlignment = TextAlignment.Center, FontWeight = FontWeights.Bold, TextTrimming = TextTrimming.CharacterEllipsis,
+                    Foreground = today ? Brushes.White : off ? B(WeekendRed) : d < DateTime.Today ? Res("FgDim") : Res("Fg"),
                 };
                 if (today)
                     _header.Children.Add(At(new Border { Width = w - 4, Height = 17, CornerRadius = new CornerRadius(8.5), Background = Res("AccentBrush") }, x + 2, 19));
@@ -561,22 +579,26 @@ public sealed class TimelineView : Grid
                 }
             }
         }
+        // rows: every other row of a group a shade lighter (zebra), so a long bar is easy to follow across – one shape for all
+        {
+            double rh = RowHeight;
+            var zebra = new GeometryGroup();
+            foreach (var gh in _groupHeads)
+                if (!gh.Folded)
+                    for (int k = 1; k < gh.Lanes; k += 2) zebra.Children.Add(new RectangleGeometry(new Rect(0, (gh.Row + k) * rh + 9, width, rh)));
+            if (zebra.Children.Count > 0)
+                _bars.Children.Add(new Path { Data = zebra, Fill = B(Th.Ink(Th.Light ? (byte)0x08 : (byte)0x06)), IsHitTestVisible = false });
+        }
         // groups: a line and a header "▾ FOA  12 · 4 ✓" – a click folds the group to its header and back
         if (S.Group != "none")
             foreach (var gh in _groupHeads)
             {
-                var name = gh.Name.Length > 0 ? gh.Name : S.Group switch { "project" => L.T("bez projektu"), "category" => L.T("bez kategorii"), "priority" => L.T("bez priorytetu"), _ => "" };
-                Color gc = S.Group == "project" && gh.Name.Length > 0 ? ProjectColor(gh.Name)
-                    : S.Group == "priority" && gh.Name.Length > 0 ? BoardWindow.PriorityColor(gh.Name)
-                    : S.Group == "state" ? StateGroupColor(gh.Name) : Th.Ink(0x90);
+                var gc = GroupColor(gh);
                 double gy = gh.Row * RowHeight - 4;
                 _bars.Children.Add(At(new Line { X1 = 0, X2 = width, Stroke = B(A(gc, 0x50)), StrokeThickness = 1, StrokeDashArray = new DoubleCollection { 5, 4 } }, 0, Math.Max(1, gy)));
-                var label = new TextBlock { FontSize = 9.5, FontWeight = FontWeights.Bold, Foreground = Tx(gc) };
-                label.Inlines.Add(new System.Windows.Documents.Run((gh.Folded ? "▸  " : "▾  ") + L.Up(name)));
-                label.Inlines.Add(new System.Windows.Documents.Run($"   {gh.Count}" + (gh.Done > 0 ? $" · {gh.Done} ✓" : "")) { FontWeight = FontWeights.Normal, Foreground = Res("FgFaint") });
                 var head = new Border
                 {
-                    CornerRadius = new CornerRadius(4), Padding = new Thickness(6, 0, 7, 1), Background = B(A(gc, 0x26)), Child = label, Cursor = Cursors.Hand,
+                    CornerRadius = new CornerRadius(4), Padding = new Thickness(6, 0, 7, 1), Background = B(A(gc, 0x26)), Child = GroupLabel(gh, gc), Cursor = Cursors.Hand,
                     ToolTip = (gh.Folded ? L.T("Rozwiń grupę") : L.T("Zwiń grupę")) + "\n" + L.F("{0} zadań, zrobione {1}", gh.Count, gh.Done),
                 };
                 var key = gh.Name;
@@ -597,7 +619,68 @@ public sealed class TimelineView : Grid
         }
         if (_items.Count == 0 && _groupHeads.Count == 0)
             _bars.Children.Add(At(new TextBlock { Text = L.T("Brak zadań do pokazania – zmień filtry albo dodaj zadania na dni."), Foreground = Res("FgFaint"), FontSize = 12 }, 12, 14));
+        UpdateSticky();
         (Window.GetWindow(this) as BoardWindow)?.UpdateTimelineRange(); // the board it sits on (either screen)
+    }
+
+    // ---------- group headers: their colour and label, the one pinned at the top ----------
+
+    string GroupName(GroupHead gh) => gh.Name.Length > 0 ? gh.Name : S.Group switch { "project" => L.T("bez projektu"), "category" => L.T("bez kategorii"), "priority" => L.T("bez priorytetu"), _ => "" };
+
+    Color GroupColor(GroupHead gh) => S.Group == "project" && gh.Name.Length > 0 ? ProjectColor(gh.Name)
+        : S.Group == "priority" && gh.Name.Length > 0 ? BoardWindow.PriorityColor(gh.Name)
+        : S.Group == "state" ? StateGroupColor(gh.Name) : Th.Ink(0x90);
+
+    /// <summary>"▾ FOA   12 · 4 ✓".</summary>
+    TextBlock GroupLabel(GroupHead gh, Color gc)
+    {
+        var label = new TextBlock { FontSize = 9.5, FontWeight = FontWeights.Bold, Foreground = Tx(gc) };
+        label.Inlines.Add(new System.Windows.Documents.Run((gh.Folded ? "▸  " : "▾  ") + L.Up(GroupName(gh))));
+        label.Inlines.Add(new System.Windows.Documents.Run($"   {gh.Count}" + (gh.Done > 0 ? $" · {gh.Done} ✓" : "")) { FontWeight = FontWeights.Normal, Foreground = Res("FgFaint") });
+        return label;
+    }
+
+    /// <summary>The header of the group scrolled through, pinned at the top of the rows (on a solid card, so the bars under it
+    /// don't show through); a click scrolls back up to the group's own header.</summary>
+    readonly Border _sticky = new() { HorizontalAlignment = HorizontalAlignment.Left, VerticalAlignment = VerticalAlignment.Top, Margin = new Thickness(8, 2, 0, 0), CornerRadius = new CornerRadius(4), Visibility = Visibility.Collapsed, Cursor = Cursors.Hand };
+    string? _stickyFor;
+    GroupHead? _stickyHead;
+
+    void UpdateSticky()
+    {
+        double off = _scroll.VerticalOffset, rh = RowHeight;
+        GroupHead? cur = null;
+        if (S.Group != "none")
+            foreach (var gh in _groupHeads) // by row, top down
+            {
+                if (gh.Row * rh + 4 > off) break; // its own header (at the row's top) still mostly on screen
+                cur = gh;
+            }
+        // only once the group's own header has gone up off the screen, and while some of its rows are still there
+        if (cur == null || cur.Folded || (cur.Row + cur.Lanes) * rh + 9 <= off + 18)
+        {
+            _sticky.Visibility = Visibility.Collapsed;
+            return;
+        }
+        if (_stickyFor != cur.Name || _sticky.Child == null)
+        {
+            if (_sticky.Tag == null)
+            {
+                _sticky.Tag = "wired";
+                _sticky.SetResourceReference(Border.BackgroundProperty, "MenuBg");
+                _sticky.ToolTip = L.T("Przewiń do nagłówka grupy");
+                _sticky.MouseLeftButtonDown += (_, e) =>
+                {
+                    e.Handled = true;
+                    if (_stickyHead is { } h) _scroll.ScrollToVerticalOffset(Math.Max(0, h.Row * RowHeight - 8));
+                };
+            }
+            var gc = GroupColor(cur);
+            _sticky.Child = new Border { CornerRadius = new CornerRadius(4), Padding = new Thickness(6, 0, 7, 1), Background = B(A(gc, 0x26)), BorderBrush = B(A(gc, 0x70)), BorderThickness = new Thickness(1), Child = GroupLabel(cur, gc) };
+            _stickyFor = cur.Name;
+        }
+        _stickyHead = cur;
+        _sticky.Visibility = Visibility.Visible;
     }
 
     int _meetingRows;
@@ -661,12 +744,115 @@ public sealed class TimelineView : Grid
         return list;
     }
 
-    /// <summary>"w trakcie 5 dni · review 3 dni · testy 1 dzień" for the bar's tool tip.</summary>
-    static string HistoryLine(List<(DateTime Day, string State)> history)
+    /// <summary>The strength of a day's colour in the bar: enough to read the state, little enough for the name over it.</summary>
+    static byte DayAlpha => Th.Light ? (byte)0x58 : (byte)0x4C;
+    static byte DayAlphaHover => Th.Light ? (byte)0x80 : (byte)0x72;
+
+    /// <summary>A day's colour in the bar: its state's (the board's colours), to do neutral.</summary>
+    static Color DayColor(TaskItem t, string? state, byte a) => state is null or "todo" ? Th.Ink((byte)(a * 0.45)) : A(TaskMarks.StateColor(t, state), a);
+
+    /// <summary>
+    /// The bar's background: each day worked in the colour of its state that day; a day between them not worked on (a weekend)
+    /// in the colour of the day before, fainter; its current day still to do: neutral. Neighbouring days blend over a few
+    /// pixels, so the bar reads as one piece. One gradient brush per bar (stops only where the colour changes, only over the
+    /// days on screen), not an element per day.
+    /// </summary>
+    static Brush DayFill(TaskItem t, List<(DateTime Day, string State)> history, DateTime start, DateTime current, DateTime visFrom, DateTime visTo,
+        Func<DateTime, double> X, double x0, double width, double w, byte a)
     {
-        var parts = history.Where(h => h.State != "done").GroupBy(h => h.State).OrderBy(g => g.Key switch { "started" => 0, "review" => 1, "tests" => 2, "hold" => 3, _ => 4 })
-            .Select(g => $"{TaskMarks.StateName(null!, g.Key)} {(g.Count() == 1 ? L.T("1 dzień") : L.F("{0} dni", g.Count()))}").ToList();
-        return parts.Count > 1 || history.Count > 1 ? "\n" + string.Join("  ·  ", parts) : "";
+        var byDay = new Dictionary<DateTime, string>();
+        foreach (var (day, state) in history) byDay[day] = state;
+        var from = start < visFrom ? visFrom : start;
+        var to = current > visTo ? visTo : current;
+        string? last = null; // the state of the last day worked before the first one drawn
+        foreach (var (day, state) in history) { if (day >= from) break; last = state; }
+        var runs = new List<(double From, Color C)>();
+        for (var d = from; d <= to; d = d.AddDays(1))
+        {
+            Color c;
+            if (byDay.TryGetValue(d, out var s)) { c = DayColor(t, s, a); last = s; }
+            else if (last is not (null or "todo" or "done") && d < current) { var lc = DayColor(t, last, a); c = Color.FromArgb((byte)(lc.A * 0.5), lc.R, lc.G, lc.B); }
+            else c = DayColor(t, null, a);
+            if (runs.Count == 0 || runs[^1].C != c) runs.Add((Math.Max(0, X(d) - x0), c));
+        }
+        if (runs.Count == 0) return B(DayColor(t, null, a));
+        if (runs.Count == 1) return B(runs[0].C);
+        double blend = Math.Min(3, w * 0.18);
+        var stops = new GradientStopCollection(runs.Count * 2);
+        for (int i = 0; i < runs.Count; i++)
+        {
+            double f = i == 0 ? 0 : runs[i].From + blend;
+            double e = i + 1 < runs.Count ? runs[i + 1].From - blend : width;
+            stops.Add(new GradientStop(runs[i].C, Math.Clamp(f / width, 0, 1)));
+            stops.Add(new GradientStop(runs[i].C, Math.Clamp(Math.Max(f, e) / width, 0, 1)));
+        }
+        var brush = new LinearGradientBrush(stops, new Point(0, 0), new Point(width, 0)) { MappingMode = BrushMappingMode.Absolute };
+        brush.Freeze();
+        return brush;
+    }
+
+    /// <summary>The bar's tool tip: project, categories and name; its state now; its days; then its history – each run of days
+    /// in one state with its dates and length, in that state's colour (the latest twelve); estimate, priority, status; the gestures.</summary>
+    FrameworkElement BarTip(Item it, List<(DateTime Day, string State)> history)
+    {
+        var t = it.Task;
+        var pl = BoardWindow.Pl;
+        var tip = new StackPanel { MaxWidth = 420 };
+        TextBlock Line(string text, string brush = "FgDim", double size = 11.5) =>
+            new() { Text = text, Foreground = Res(brush), FontSize = size, TextWrapping = TextWrapping.Wrap, Margin = new Thickness(0, 1, 0, 1) };
+        FrameworkElement Swatch(Color c) => new Border { Width = 18, Height = 10, CornerRadius = new CornerRadius(3), Background = B(A(c, 0xA0)), Margin = new Thickness(0, 0, 8, 0), VerticalAlignment = VerticalAlignment.Center };
+        string Days(int n) => n == 1 ? L.T("1 dzień") : L.F("{0} dni", n);
+        string Range(DateTime a, DateTime b) => a == b ? a.ToString("ddd d MMM", pl) : $"{a.ToString("d MMM", pl)} – {b.ToString("d MMM", pl)}";
+
+        var tags = TaskItem.Tags(t.Text, out _);
+        if (t.NotionSource != null || tags.Count > 0)
+            tip.Children.Add(Line(string.Join(" · ", new[] { t.NotionSource }.Where(p => p != null).Concat(tags.Select(c => _store().CategoryFor(c)?.Name ?? c))!), "FgFaint", 10.5));
+        var head = Line(Title(t), "Fg", 12.5);
+        head.FontWeight = FontWeights.SemiBold;
+        tip.Children.Add(head);
+        var now = new StackPanel { Orientation = Orientation.Horizontal, Margin = new Thickness(0, 3, 0, 1) };
+        now.Children.Add(Swatch(TaskMarks.StateColor(t)));
+        now.Children.Add(Line(TaskMarks.StateName(t), "Fg"));
+        tip.Children.Add(now);
+        tip.Children.Add(Line(Range(it.Start, it.End) + "  ·  " + Days(it.Workdays)));
+        if (it.End > it.Current) tip.Children.Add(Line(L.F("Planowany koniec: {0}", it.End.ToString("dddd d MMM", pl))));
+
+        // runs of days in one state (a day not worked – a weekend – ends a run)
+        var runs = new List<(DateTime From, DateTime To, string State, int Days)>();
+        foreach (var (day, state) in history)
+        {
+            if (runs.Count > 0 && runs[^1].State == state && (day - runs[^1].To).TotalDays <= 3 && Enumerable.Range(1, (int)(day - runs[^1].To).TotalDays - 1).All(k => DayOff(runs[^1].To.AddDays(k))))
+                runs[^1] = (runs[^1].From, day, state, runs[^1].Days + 1); // over a weekend in the same state: one run
+            else runs.Add((day, day, state, 1));
+        }
+        if (runs.Count > 0)
+        {
+            var h = Line(L.Up(L.T("Historia stanów")), "FgFaint", 9.5);
+            h.FontWeight = FontWeights.Bold;
+            h.Margin = new Thickness(0, 8, 0, 2);
+            tip.Children.Add(h);
+            const int most = 12;
+            if (runs.Count > most) tip.Children.Add(Line(L.F("… i {0} wcześniejszych", runs.Count - most), "FgFaint", 10.5));
+            foreach (var r in runs.Skip(Math.Max(0, runs.Count - most)))
+            {
+                var row = new StackPanel { Orientation = Orientation.Horizontal, Margin = new Thickness(0, 1, 0, 1) };
+                row.Children.Add(Swatch(TaskMarks.StateColor(t, r.State)));
+                var text = Line(Range(r.From, r.To) + "   ", "FgDim");
+                text.Inlines.Add(new System.Windows.Documents.Run(TaskMarks.StateName(t, r.State)) { Foreground = Res("Fg") });
+                if (r.Days > 1) text.Inlines.Add(new System.Windows.Documents.Run("  ·  " + Days(r.Days)));
+                row.Children.Add(text);
+                tip.Children.Add(row);
+            }
+        }
+        var extra = new List<string>();
+        if (t.Estimate is > 0) extra.Add(L.F("Estymacja: {0}", BoardWindow.Est(t.Estimate.Value, true)));
+        if (t.Priority != null) extra.Add(L.F("Priorytet: {0}", t.Priority));
+        if (t.Status != null) extra.Add("Status: " + t.Status);
+        if (extra.Count > 0) { var e = Line(string.Join("\n", extra)); e.Margin = new Thickness(0, 8, 0, 0); tip.Children.Add(e); }
+        var hint = Line(L.T("Przeciągnij: przesuń · prawa krawędź: zmień koniec · dwuklik: pokaż w tygodniu · prawy przycisk: menu"), "FgFaint", 10.5);
+        hint.Margin = new Thickness(0, 8, 0, 0);
+        tip.Children.Add(hint);
+        return tip;
     }
 
     void BuildBar(Item it, Func<DateTime, double> X, double w)
@@ -680,13 +866,16 @@ public sealed class TimelineView : Grid
         var bar = new Grid { Width = fullWidth, Height = height, Tag = t, Cursor = Cursors.Hand, Opacity = t.Done ? 0.5 : 1, Background = Brushes.Transparent };
         // the part already worked on / its day: a solid card; the planned days after it: dashed, lighter
         double solid = Math.Clamp(xCur - x0, 6, fullWidth);
-        // the card in its state's colour (soft), so the state reads at a glance; to do stays neutral
-        var stateColor = TaskMarks.StateColor(t);
-        Brush CardBg(byte a) => t.State is "todo" ? B(Th.Ink((byte)(a * 0.6))) : B(A(stateColor, a));
+        // the card's background: each day in the colour of the state the task had that day (in progress, review, tests, hold,
+        // done – the board's colours), at a moderate strength so the name over it stays readable; to do stays neutral
+        var history = StateHistory(t, it.Start, it.Current);
+        var visFrom = Origin.AddDays(Math.Floor(_left) - 1);
+        var visTo = Origin.AddDays(Math.Floor(_left + ActualWidth / w) + 1);
+        Brush DaysBg(byte a) => DayFill(t, history, it.Start, it.Current, visFrom, visTo, X, x0, solid, w, a);
         bar.Children.Add(new Border
         {
             Width = solid, HorizontalAlignment = HorizontalAlignment.Left, CornerRadius = new CornerRadius(4, solid >= fullWidth - 1 ? 4 : 0, solid >= fullWidth - 1 ? 4 : 0, 4),
-            Background = CardBg(0x2E), BorderBrush = B(Th.Ink(0x1A)), BorderThickness = new Thickness(1),
+            Background = DaysBg(DayAlpha), BorderBrush = B(Th.Ink(0x1A)), BorderThickness = new Thickness(1),
         });
         if (fullWidth - solid > 1)
             bar.Children.Add(new Rectangle
@@ -701,36 +890,20 @@ public sealed class TimelineView : Grid
         bar.Children.Add(mark);
         if (TaskMarks.Right(t) is { } proj) { proj.Margin = new Thickness(0, 3, 3, 3); proj.IsHitTestVisible = false; bar.Children.Add(proj); }
 
-        // the way through the states, day by day: a thin strip under each day worked in the colour of that day's
-        // state (in progress, review, tests, done) – a task stuck in review shows a long violet stretch
-        var history = StateHistory(t, it.Start, it.Current);
-        // runs of days in one state drawn as one strip (no gaps between days); a day not worked (a weekend) ends a run
-        for (int i = 0; i < history.Count;)
-        {
-            int j = i;
-            while (j + 1 < history.Count && history[j + 1].State == history[i].State && history[j + 1].Day == history[j].Day.AddDays(1)) j++;
-            double sx = X(history[i].Day) - x0 + 2, sw = Math.Max(2, X(history[j].Day.AddDays(1)) - X(history[i].Day) - 4);
-            var st = history[i].State;
-            i = j + 1;
-            if (sx + sw < 0 || sx > fullWidth) continue;
-            bar.Children.Add(new Border
-            {
-                Width = sw, Height = 3, HorizontalAlignment = HorizontalAlignment.Left, VerticalAlignment = VerticalAlignment.Bottom,
-                Margin = new Thickness(sx, 0, 0, 1.5), CornerRadius = new CornerRadius(1.5), IsHitTestVisible = false,
-                Background = B(TaskMarks.StateColor(t, st)),
-            });
-        }
-
-        // just the name, inside; it stays readable when the bar starts left of the screen (sticky)
+        // the name, inside; it stays readable when the bar starts left of the screen (sticky). A bar too short for it: the
+        // name after the bar instead (up to the next task on the row), so every task can be read without hovering
         double shift = Math.Max(0, -x0);
         double fs = Math.Max(10, App.Settings.FontSize - 1);
-        if (fullWidth - shift > 22)
+        var name = Title(t);
+        double pad = 6 + TaskMarks.MarkWidth() + shift, room = fullWidth - pad - 8;
+        bool inside = room >= Math.Min(name.Length * fs * 0.5 + 6, 70);
+        if (inside)
         {
             var title = new TextBlock
             {
                 // "‹": it began before the screen's left edge; the text starts after the state mark (a bar or a wider circle)
-                Text = (shift > 0 ? "‹ " : "") + Title(t), FontSize = fs, Foreground = Res("Fg"), TextTrimming = TextTrimming.CharacterEllipsis, VerticalAlignment = VerticalAlignment.Center,
-                Margin = new Thickness(6 + TaskMarks.MarkWidth() + shift, 0, 8, 1), IsHitTestVisible = false,
+                Text = (shift > 0 ? "‹ " : "") + name, FontSize = fs, FontWeight = FontWeights.Medium, Foreground = Res("Fg"), TextTrimming = TextTrimming.CharacterEllipsis, VerticalAlignment = VerticalAlignment.Center,
+                Margin = new Thickness(pad, 0, 8, 1), IsHitTestVisible = false,
             };
             if (t.Done) title.TextDecorations = TextDecorations.Strikethrough;
             bar.Children.Add(title);
@@ -739,25 +912,41 @@ public sealed class TimelineView : Grid
         var grip = new Border { Width = Math.Min(7, fullWidth / 4), Visibility = fullWidth < 18 ? Visibility.Collapsed : Visibility.Visible, HorizontalAlignment = HorizontalAlignment.Right, Background = Brushes.Transparent, Cursor = Cursors.SizeWE, ToolTip = L.T("Przeciągnij, żeby zmienić koniec") };
         bar.Children.Add(grip);
 
-        var pl = BoardWindow.Pl;
-        var tags = TaskItem.Tags(t.Text, out _);
-        bar.ToolTip = (t.NotionSource != null ? t.NotionSource + " · " : "") + (tags.Count > 0 ? string.Join(" · ", tags) + " · " : "") + Title(t)
-            + "\n" + TaskMarks.StateName(t)
-            + "\n" + (it.Start == it.End ? it.Start.ToString("dddd d MMM", pl) : $"{it.Start.ToString("d MMM", pl)} – {it.End.ToString("d MMM", pl)}")
-            + "  ·  " + (it.Workdays == 1 ? L.T("1 dzień") : L.F("{0} dni", it.Workdays))
-            + (it.End > it.Current ? "\n" + L.F("zaplanowane do {0}", it.End.ToString("ddd d MMM", pl)) : "")
-            + HistoryLine(history)
-            + (t.Estimate is > 0 ? "\n" + L.F("Estymacja: {0}", BoardWindow.Est(t.Estimate.Value, true)) : "")
-            + (t.Priority != null ? "\n" + L.F("Priorytet: {0}", t.Priority) : "")
-            + (t.Status != null ? "\nStatus: " + t.Status : "")
-            + "\n\n" + L.T("Przeciągnij: przesuń · prawa krawędź: zmień koniec · dwuklik: pokaż w tygodniu · prawy przycisk: menu");
+        // the tool tip: the task, its dates and its way through the states day by day – built when it opens, not for every bar
+        bar.ToolTip = name;
+        bar.ToolTipOpening += (_, _) => { if (bar.ToolTip is string) bar.ToolTip = BarTip(it, history); };
+
+        // a planned end (Potrwa do…): a diamond just after the bar, like a milestone
+        double after = x1 + 4;
+        if (it.End > it.Current && !t.Done)
+        {
+            double s = Math.Round(Math.Min(10, height * 0.45));
+            var diamond = new Rectangle
+            {
+                Width = s, Height = s, Fill = B(Th.Ink(0xB0)), Stroke = B(Th.Ink(0x40)), StrokeThickness = 1, RenderTransformOrigin = new Point(0.5, 0.5),
+                RenderTransform = new RotateTransform(45), IsHitTestVisible = false,
+            };
+            _bars.Children.Add(At(diamond, x1 + 3, top + (height - s) / 2));
+            after = x1 + s + 8;
+        }
+        if (!inside)
+        {
+            double limit = (it.NextStart is { } next ? X(next) - 6 : after + 420) - after;
+            if (limit >= 24)
+                _bars.Children.Add(At(new TextBlock
+                {
+                    Text = name, FontSize = fs, Foreground = Res("FgDim"), TextTrimming = TextTrimming.CharacterEllipsis, MaxWidth = limit, IsHitTestVisible = false,
+                    TextDecorations = t.Done ? TextDecorations.Strikethrough : null, Opacity = t.Done ? 0.6 : 1,
+                }, after, top + (height - fs * 1.33) / 2 - 0.5));
+        }
+
         var card = (Border)bar.Children[0];
         var normalBg = card.Background;
-        var hoverBg = CardBg(0x4C);
+        Brush? hoverBg = null;
         // hover: the card lights up and its whole row gets a soft band, so a long bar is easy to follow across
         bar.MouseEnter += (_, _) =>
         {
-            card.Background = hoverBg; card.BorderBrush = B(A(accent, 0xC0));
+            card.Background = hoverBg ??= DaysBg(DayAlphaHover); card.BorderBrush = B(A(accent, 0xC0));
             _rowBand.Width = _bars.Width; _rowBand.Height = rh; _rowBand.Fill = B(Th.Ink(0x10));
             Canvas.SetTop(_rowBand, top - 5);
             if (_rowBand.Parent == null) _bars.Children.Insert(0, _rowBand);
@@ -797,6 +986,7 @@ public sealed class TimelineView : Grid
         ComboBox Combo(Panel into, string label, string? current, IEnumerable<(string? Value, string Text)> options, Action<string?> set, double minWidth = 130)
         {
             var box = new ComboBox { MinWidth = minWidth, Margin = new Thickness(0, 0, 6, into == _toolbar ? 0 : 6), ToolTip = label };
+            GlassField(box);
             foreach (var (value, text) in options) box.Items.Add(new ComboBoxItem { Content = text, Tag = value });
             var match = box.Items.Cast<ComboBoxItem>().FirstOrDefault(i => (string?)i.Tag == current);
             if (match == null && current != null) set((box.Items[0] as ComboBoxItem)?.Tag as string);
@@ -861,6 +1051,23 @@ public sealed class TimelineView : Grid
         _toolbar.Children.Add(Legend());
     }
 
+    /// <summary>
+    /// A drop-down on the board's glass: translucent ink like the rest of the bar, so it follows Settings → Wygląd → Tło – the
+    /// theme's own field is solid in the dark theme ("studio"), which left these two boxes opaque on a see-through board. With
+    /// "Pełne, bez przezroczystości" the theme's field, as everywhere else.
+    /// </summary>
+    static void GlassField(Control c)
+    {
+        if (App.Settings.Opaque)
+        {
+            c.SetResourceReference(Control.BackgroundProperty, "Field");
+            c.SetResourceReference(Control.BorderBrushProperty, "FieldBorder");
+            return;
+        }
+        c.Background = B(Th.Ink(0x12));
+        c.BorderBrush = B(Th.Ink(0x2A));
+    }
+
     static (string?, string)[] StateOptions() => new (string?, string)[]
     {
         ("all", L.T("Stan: wszystkie")), ("open", L.T("niezrobione")), ("started", L.T("w trakcie")), ("review", L.T("review")), ("tests", L.T("testy")), ("hold", "hold"), ("done", L.T("zrobione")),
@@ -910,20 +1117,102 @@ public sealed class TimelineView : Grid
         (Window.GetWindow(this) as BoardWindow)?.UpdateTimelineRange();
     }
 
-    /// <summary>"Legenda": the states' colours and what the strips, dashes and hatching mean (in its tool tip).</summary>
+    /// <summary>
+    /// "Legenda": a button with a small card under it – what the colours and marks of the timeline mean, each next to a sample
+    /// drawn the way the timeline draws it. Pointing at the button shows the card (and moving away hides it); a click pins it
+    /// open until a click elsewhere. (A card rather than a row always on screen: the toolbar stays one line on a narrow board,
+    /// and the samples of all states, marks and days need more room than a row has.)
+    /// </summary>
     FrameworkElement Legend()
     {
-        var tip = new StackPanel { Margin = new Thickness(2) };
-        void Row(Color c, string text, bool dashed = false)
+        var list = new StackPanel { Margin = new Thickness(14, 10, 16, 12), MaxWidth = 400 };
+        var accent = ((SolidColorBrush)Res("AccentBrush")).Color;
+        void Head(string text)
         {
-            var r = new StackPanel { Orientation = Orientation.Horizontal, Margin = new Thickness(0, 2, 0, 2) };
-            r.Children.Add(new Border { Width = 22, Height = 10, CornerRadius = new CornerRadius(3), Background = dashed ? Brushes.Transparent : B(A(c, 0x90)), BorderBrush = B(c), BorderThickness = new Thickness(dashed ? 1 : 0), Margin = new Thickness(0, 0, 8, 0), VerticalAlignment = VerticalAlignment.Center });
-            r.Children.Add(new TextBlock { Text = text, VerticalAlignment = VerticalAlignment.Center });
-            tip.Children.Add(r);
+            list.Children.Add(new TextBlock
+            {
+                Text = L.Up(text), FontSize = 9.5, FontWeight = FontWeights.Bold, Foreground = Res("FgFaint"),
+                Margin = new Thickness(0, list.Children.Count == 0 ? 0 : 10, 0, 3),
+            });
         }
-        foreach (var s in new[] { "todo", "started", "review", "tests", "hold", "done" }) Row(TaskMarks.StateColor(null!, s), TaskMarks.StateName(null!, s));
-        Row(Th.Ink(0x90), L.T("przerywana ramka: dni zaplanowane (Potrwa do…)"), dashed: true);
-        tip.Children.Add(new TextBlock { Text = L.T("Pasek pod zadaniem: stan w każdym przepracowanym dniu.\nKreskowanie: weekendy i dni wolne · pas w kolorze akcentu: dziś."), Margin = new Thickness(0, 6, 0, 0), Foreground = Res("FgDim") });
-        return new TextBlock { Text = "ⓘ " + L.T("Legenda"), FontSize = 11, Foreground = Res("FgFaint"), VerticalAlignment = VerticalAlignment.Center, Cursor = Cursors.Help, ToolTip = tip, Margin = new Thickness(2, 0, 0, 0) };
+        void Row(UIElement sample, string text)
+        {
+            var r = new DockPanel { Margin = new Thickness(0, 2, 0, 2) };
+            var box = new Grid { Width = 34, Height = 16, Margin = new Thickness(0, 0, 10, 0), VerticalAlignment = VerticalAlignment.Center };
+            box.Children.Add(sample);
+            DockPanel.SetDock(box, Dock.Left);
+            r.Children.Add(box);
+            r.Children.Add(new TextBlock { Text = text, FontSize = 11.5, Foreground = Res("Fg"), TextWrapping = TextWrapping.Wrap, VerticalAlignment = VerticalAlignment.Center });
+            list.Children.Add(r);
+        }
+        Border Card(Brush bg) => new() { Height = 12, CornerRadius = new CornerRadius(3), Background = bg, BorderBrush = B(Th.Ink(0x1A)), BorderThickness = new Thickness(1), VerticalAlignment = VerticalAlignment.Center };
+
+        Head(L.T("Tło paska: stan zadania w każdym dniu"));
+        foreach (var s in new[] { "todo", "started", "review", "tests", "hold", "done" })
+            Row(Card(B(DayColor(null!, s, (byte)Math.Min(255, DayAlpha * 1.4)))), TaskMarks.StateName(null!, s));
+        var mixed = new LinearGradientBrush(new GradientStopCollection
+        {
+            new(DayColor(null!, "started", DayAlpha), 0), new(DayColor(null!, "started", DayAlpha), 0.3), new(DayColor(null!, "review", DayAlpha), 0.36),
+            new(DayColor(null!, "review", DayAlpha), 0.64), new(DayColor(null!, "tests", DayAlpha), 0.7), new(DayColor(null!, "tests", DayAlpha), 1),
+        }, 0);
+        Row(Card(mixed), L.T("każdy dzień w kolorze stanu, jaki zadanie miało tego dnia"));
+
+        Head(L.T("Znaczniki"));
+        Row(new Rectangle { Height = 12, RadiusX = 3, RadiusY = 3, Fill = B(Th.Ink(0x08)), Stroke = B(Th.Ink(0x40)), StrokeThickness = 1, StrokeDashArray = new DoubleCollection { 4, 3 }, VerticalAlignment = VerticalAlignment.Center },
+            L.T("przerywana ramka: dni zaplanowane (Potrwa do…)"));
+        Row(new Rectangle { Width = 9, Height = 9, Fill = B(Th.Ink(0xB0)), Stroke = B(Th.Ink(0x40)), StrokeThickness = 1, RenderTransformOrigin = new Point(0.5, 0.5), RenderTransform = new RotateTransform(45), HorizontalAlignment = HorizontalAlignment.Center },
+            L.T("romb: planowany koniec (Potrwa do…)"));
+        Row(new Border { Width = TaskMarks.BarWidth, Height = 13, CornerRadius = new CornerRadius(1.5), Background = B(TaskMarks.StateColor(null!, "review")), HorizontalAlignment = HorizontalAlignment.Center },
+            L.T("kreska na początku paska: stan teraz, jak na tablicy"));
+        Row(new TextBlock { Text = "‹", FontSize = 14, FontWeight = FontWeights.Bold, Foreground = Res("Fg"), HorizontalAlignment = HorizontalAlignment.Center, VerticalAlignment = VerticalAlignment.Center },
+            L.T("‹ przed nazwą: zadanie zaczęło się przed lewą krawędzią"));
+
+        Head(L.T("Dni"));
+        var now = new Grid();
+        now.Children.Add(new Rectangle { Width = 14, Fill = B(A(accent, 0x30)) });
+        now.Children.Add(new Rectangle { Width = 1.5, Fill = B(accent) });
+        Row(now, L.T("linia i kolumna w kolorze akcentu: teraz i dziś"));
+        var offSample = new Grid();
+        offSample.Children.Add(new Rectangle { Fill = B(A(WeekendRed, 0x22)) });
+        offSample.Children.Add(new Rectangle { Fill = MakeHatch(Th.Ink(Th.Light ? (byte)0x30 : (byte)0x24)) });
+        Row(offSample, L.T("czerwonawe, kreskowane kolumny: weekendy i dni wolne"));
+        Row(new Border { Height = 12, CornerRadius = new CornerRadius(3), Background = B(A(Color.FromRgb(0x8C, 0x9B, 0xFF), 0x50)), VerticalAlignment = VerticalAlignment.Center },
+            L.T("pasek pod datami: oznaczenia dni (HO, urlop…) i spotkania"));
+        list.Children.Add(new TextBlock
+        {
+            Text = L.T("Kliknij nagłówek grupy, żeby ją zwinąć; przypięty u góry, gdy grupa jest dłuższa niż ekran.") + "\n" + L.T("przeciągnij, żeby przesunąć · Shift + kółko: w bok · Ctrl + kółko: skala"),
+            FontSize = 10.5, Foreground = Res("FgDim"), TextWrapping = TextWrapping.Wrap, Margin = new Thickness(0, 10, 0, 0),
+        });
+
+        var card = new Border { Child = list, CornerRadius = new CornerRadius(10), BorderThickness = new Thickness(1), BorderBrush = Res("Line") };
+        card.SetResourceReference(Border.BackgroundProperty, "MenuBg");
+        var button = new Button { Style = (Style)Application.Current.Resources["BarButton"], Content = "ⓘ " + L.T("Legenda"), VerticalAlignment = VerticalAlignment.Center, Margin = new Thickness(2, 0, 0, 0) };
+        var popup = new Popup { Child = card, PlacementTarget = button, Placement = PlacementMode.Bottom, VerticalOffset = 4, StaysOpen = true, AllowsTransparency = true, PopupAnimation = PopupAnimation.Fade };
+        bool pinned = false;
+        var closedAt = DateTime.MinValue;
+        popup.Closed += (_, _) => { closedAt = DateTime.UtcNow; pinned = false; };
+        // hover: open after a moment over the button, close a moment after the pointer left both the button and the card
+        var hover = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(300) };
+        hover.Tick += (_, _) =>
+        {
+            hover.Stop();
+            if (!popup.IsOpen && button.IsMouseOver) { popup.StaysOpen = true; popup.IsOpen = true; }
+            else if (popup.IsOpen && !pinned && !button.IsMouseOver && !card.IsMouseOver) popup.IsOpen = false;
+        };
+        void Poke() { hover.Stop(); hover.Start(); }
+        button.MouseEnter += (_, _) => Poke();
+        button.MouseLeave += (_, _) => Poke();
+        card.MouseLeave += (_, _) => Poke();
+        // a click pins it (a click elsewhere closes it); a click on the button of a pinned card closes it
+        button.Click += (_, _) =>
+        {
+            hover.Stop();
+            if ((DateTime.UtcNow - closedAt).TotalMilliseconds < 250) return; // the press that closed the pinned card
+            if (popup.IsOpen && pinned) { popup.IsOpen = false; return; }
+            pinned = true;
+            popup.IsOpen = true;
+            popup.StaysOpen = false;
+        };
+        return button;
     }
 }

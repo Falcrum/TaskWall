@@ -129,5 +129,20 @@ static partial class L
         ("Nie udało się odczytać pliku: {0}", "Couldn't read the file: {0}"),
         ("W pliku nie ma stosów TaskWall.", "The file has no TaskWall stacks."),
         ("Stos „{0}” już jest w docku.\n\nTak – zastąp go importowanym\nNie – dodaj importowany obok\nAnuluj – pomiń go", "The stack “{0}” is already in the dock.\n\nYes – replace it with the imported one\nNo – add the imported one beside it\nCancel – skip it"),
+        // timeline: the bar's tool tip, the pinned group header, the legend
+        ("Przewiń do nagłówka grupy", "Scroll to the group's header"),
+        ("Planowany koniec: {0}", "Planned end: {0}"),
+        ("Historia stanów", "State history"),
+        ("… i {0} wcześniejszych", "… and {0} earlier"),
+        ("Tło paska: stan zadania w każdym dniu", "Bar background: the task's state on each day"),
+        ("każdy dzień w kolorze stanu, jaki zadanie miało tego dnia", "each day in the colour of the state the task had that day"),
+        ("Znaczniki", "Marks"),
+        ("romb: planowany koniec (Potrwa do…)", "diamond: planned end (Lasts until…)"),
+        ("kreska na początku paska: stan teraz, jak na tablicy", "the mark at the bar's start: its state now, as on the board"),
+        ("‹ przed nazwą: zadanie zaczęło się przed lewą krawędzią", "‹ before the name: the task began left of the screen"),
+        ("linia i kolumna w kolorze akcentu: teraz i dziś", "the line and the column in the accent: now and today"),
+        ("czerwonawe, kreskowane kolumny: weekendy i dni wolne", "reddish hatched columns: weekends and days off"),
+        ("pasek pod datami: oznaczenia dni (HO, urlop…) i spotkania", "the strip under the dates: day marks (HO, leave…) and meetings"),
+        ("Kliknij nagłówek grupy, żeby ją zwinąć; przypięty u góry, gdy grupa jest dłuższa niż ekran.", "Click a group's header to fold it; it stays pinned at the top while the group runs past the screen."),
     };
 }
