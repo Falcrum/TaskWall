@@ -25,6 +25,11 @@ sealed class SyncIndicator : Button
     readonly System.Windows.Shapes.Ellipse _dot = new() { Width = 8, Height = 8, VerticalAlignment = VerticalAlignment.Center, HorizontalAlignment = HorizontalAlignment.Center };
     readonly DispatcherTimer _timer = new() { Interval = TimeSpan.FromSeconds(4) };
 
+    /// <summary>Raised from <see cref="Refresh"/> after a successful local save (throttled).</summary>
+    public event Action? Saved;
+    BoardStore? _seenStore;
+    DateTime _seenSaved, _lastFlash = DateTime.MinValue;
+
     public SyncIndicator()
     {
         Style = (Style)Application.Current.Resources["IconButton"];
@@ -44,7 +49,15 @@ sealed class SyncIndicator : Button
     /// <summary>Repaints the dot from the current account's store.</summary>
     public void Refresh()
     {
-        var level = LevelOf(App.Store);
+        var store = App.Store;
+        var level = LevelOf(store);
+        // a local save finished since the last look: a brief "saved" message, at most once a minute so typing doesn't make it flicker
+        if (store.LastSaved is { } saved && !ReferenceEquals(store, _seenStore)) { _seenStore = store; _seenSaved = saved; }
+        else if (store.LastSaved is { } s2 && s2 > _seenSaved)
+        {
+            _seenSaved = s2;
+            if (level == Level.Ok && DateTime.Now - _lastFlash > TimeSpan.FromMinutes(1)) { _lastFlash = DateTime.Now; Saved?.Invoke(); }
+        }
         // the dot's shape differs by state as well, so the colour isn't the only signal
         _dot.Fill = Ui.Brush(level == Level.Ok ? Green : level == Level.Waiting ? Amber : Red);
         _dot.Width = _dot.Height = level == Level.Ok ? 7 : 9;
@@ -92,6 +105,9 @@ sealed class SyncIndicator : Button
         return sb.ToString();
     }
 
-    /// <summary>The brief message after a merge from another computer (the board's SyncText flash).</summary>
+    /// <summary>The brief message after a local save (the board's SyncText flash).</summary>
     public static string Flash() => L.F("Zapisano · zsynchronizowano {0}", DateTime.Now.ToString("HH:mm"));
+
+    /// <summary>The brief message after a change from another computer came in.</summary>
+    public static string FlashMerged() => L.F("Zsynchronizowano {0}", DateTime.Now.ToString("HH:mm"));
 }

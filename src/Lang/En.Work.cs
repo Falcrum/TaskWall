@@ -36,12 +36,14 @@ static partial class L
         ("Zapisano i zsynchronizowano", "Saved and synced"),
         ("Synchronizacja czeka", "Sync is waiting"),
         ("Problem z zapisem / synchronizacją", "Problem saving / syncing"),
+        ("Ostatni zapis: {0}", "Last saved: {0}"),
         ("{0}: scalono {1}", "{0}: merged {1}"),
         ("Czekam na folder {0}", "Waiting for the folder {0}"),
         ("zegar innego komputera spieszy się", "another computer's clock is fast"),
         ("Konflikty (obie wersje zachowane): {0}, ostatni {1}", "Conflicts (both versions kept): {0}, last {1}"),
         ("Kliknij, żeby otworzyć Ustawienia → Konta", "Click to open Settings → Accounts"),
         ("Zapisano · zsynchronizowano {0}", "Saved · synced {0}"),
+        ("Zsynchronizowano {0}", "Synced {0}"),
     };
 
     /// <summary>The bar and the dock (reliability, diagnostics).</summary>

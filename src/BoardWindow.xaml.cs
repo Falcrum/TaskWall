@@ -100,6 +100,14 @@ public partial class BoardWindow : GlassWindow
         _syncFlash.Tick += (_, _) => { _syncFlash.Stop(); SyncText.Text = ""; };
         InitFeatures();
         SyncHealthHost.Content = _syncHealth = new SyncIndicator();
+        _syncHealth.Saved += () => FlashSync(SyncIndicator.Flash());
+    }
+
+    void FlashSync(string text)
+    {
+        SyncText.Text = text;
+        _syncFlash.Stop();
+        _syncFlash.Start();
     }
 
     SyncIndicator? _syncHealth;
@@ -412,10 +420,8 @@ public partial class BoardWindow : GlassWindow
     {
         if (!quiet)
         {
-            SyncText.Text = SyncIndicator.Flash();
             _syncHealth?.Refresh();
-            _syncFlash.Stop();
-            _syncFlash.Start();
+            FlashSync(SyncIndicator.FlashMerged());
         }
         if (_openEditors == 0) Rebuild(); // otherwise the open editor rebuilds when it closes
     }
