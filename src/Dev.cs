@@ -54,6 +54,7 @@ static class Dev
         else if (open == "month") App.Current.Dispatcher.BeginInvoke(() => App.Board?.ShowMonth(), DispatcherPriority.ApplicationIdle);
         else if (open?.StartsWith("search=") == true) App.Current.Dispatcher.BeginInvoke(() => App.Board?.ShowSearch(open["search=".Length..]), DispatcherPriority.ApplicationIdle);
         else if (open == "year") App.Board?.ShowYear();
+        else if (open == "cycle") { int step = 0; var ct = new DispatcherTimer { Interval = TimeSpan.FromSeconds(1.2) }; ct.Tick += (_, _) => { if (step++ >= 8) { ct.Stop(); return; } if (step % 2 == 1) { if (step % 4 == 1) App.Board?.ShowMonth(); else App.Board?.ShowYear(); } else App.Board?.ShowDay(); }; ct.Start(); } // with --perf: month, day, year, day … in turn
         else if (open == "meeting") App.Current.Dispatcher.BeginInvoke(() => AlarmWindow.Edit(App.Store, null, DateTime.Today, meeting: true, title: "Sprint planning"), DispatcherPriority.ApplicationIdle);
         else if (open == "help") App.Current.Dispatcher.BeginInvoke(HelpWindow.ShowHelp, DispatcherPriority.ApplicationIdle);
         else if (open == "day") App.Current.Dispatcher.BeginInvoke(() => App.Board?.ShowDay(), DispatcherPriority.ApplicationIdle);

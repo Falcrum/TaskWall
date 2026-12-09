@@ -392,9 +392,15 @@ public partial class BoardWindow : GlassWindow
         _weekOffset = (int)Math.Round((Monday(anchor) - Monday(DateTime.Today)).TotalDays / 7);
         _monthFirst = new DateTime(anchor.Year, anchor.Month, 1);
         _year = anchor.Year;
+        var perf = Dev.Has("--perf") ? System.Diagnostics.Stopwatch.StartNew() : null;
         Rebuild();
+        if (perf != null)
+        {
+            var built = perf.ElapsedMilliseconds;
+            Dispatcher.BeginInvoke(() => Log.Error($"perf SetView {v}: build {built} ms, until rendered {perf.ElapsedMilliseconds} ms"), System.Windows.Threading.DispatcherPriority.ContextIdle);
+        }
         // a fade only, no slide: a slide ends between pixels (the UI scale times the screen's) and the view jumped by a pixel when it stopped
-        Anim.Enter(v == ViewMode.Year ? YearHost : v == ViewMode.Timeline ? TimelineHost : v == ViewMode.Report ? ReportHost : WeeksGrid, 0, 0, 220);
+        Anim.Enter(v == ViewMode.Year ? YearHost : v == ViewMode.Timeline ? TimelineHost : v == ViewMode.Report ? ReportHost : WeeksGrid, 0, 0, 140);
         App.Instance.LayoutWindows();
         App.Instance.ScheduleTrim();
     }

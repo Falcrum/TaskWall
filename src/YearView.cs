@@ -153,7 +153,7 @@ static class YearView
                 bar.RenderTransformOrigin = new Point(0.5, 1);
                 var s = new ScaleTransform(1, 0);
                 bar.RenderTransform = s;
-                s.BeginAnimation(ScaleTransform.ScaleYProperty, new DoubleAnimation(0, 1, TimeSpan.FromMilliseconds(420)) { BeginTime = TimeSpan.FromMilliseconds(500 + m * 45), EasingFunction = new CubicEase { EasingMode = EasingMode.EaseOut } });
+                s.BeginAnimation(ScaleTransform.ScaleYProperty, new DoubleAnimation(0, 1, TimeSpan.FromMilliseconds(300)) { BeginTime = TimeSpan.FromMilliseconds(60 + m * 12), EasingFunction = new CubicEase { EasingMode = EasingMode.EaseOut } });
             }
         }
         monthsBox.Children.Add(months);
@@ -357,7 +357,6 @@ static class YearView
         int Col(DateTime d) => (int)((BoardWindow.Monday(d) - yearMonday).TotalDays / 7);
         int totalCols = Col(new DateTime(year, 12, 31)) + 1;
         double x = LabelW;
-        int index = 0;
         var monthNames = new List<(int Month, Border Box)>();
         Action<bool>? showPeriods = null; // set below, once the grid is there
         for (int month = 1; month <= 12; month++)
@@ -450,14 +449,14 @@ static class YearView
                 UnitPanel.SetBox(cell, new Rect(x + col, MonthH + row, 1, 1));
                 panel.Children.Add(cell);
 
-                if (animate) Anim.Enter(cell, 0, 0, 220, (int)(index++ * 1.5)); // "fills itself in"
+                // no per-day fade: staggering 365 of them took over half a second after the view's own fade; the host fades in as a whole
                 if (date == today && Anim.On && cell.BorderBrush is SolidColorBrush pulseBrush)
                 {
                     // today's frame breathes gently (stopped when the view goes away)
                     var pulse = new DoubleAnimation(1, 0.45, TimeSpan.FromMilliseconds(1100))
                     {
                         AutoReverse = true, RepeatBehavior = RepeatBehavior.Forever, EasingFunction = new SineEase { EasingMode = EasingMode.EaseInOut },
-                        BeginTime = TimeSpan.FromMilliseconds(animate ? days * 1.5 + 300 : 0),
+                        BeginTime = TimeSpan.FromMilliseconds(animate ? 250 : 0),
                     };
                     pulseBrush.BeginAnimation(SolidColorBrush.OpacityProperty, pulse);
                     cell.Unloaded += (_, _) => pulseBrush.BeginAnimation(SolidColorBrush.OpacityProperty, null);
@@ -686,12 +685,12 @@ static class YearView
                 doneBar.RenderTransformOrigin = new Point(0.5, 1);
                 var s = new ScaleTransform(1, 0);
                 doneBar.RenderTransform = s;
-                s.BeginAnimation(ScaleTransform.ScaleYProperty, new DoubleAnimation(0, 1, TimeSpan.FromMilliseconds(380)) { BeginTime = TimeSpan.FromMilliseconds(450 + order * 120 + i * (month ? 12 : 40)), EasingFunction = new CubicEase { EasingMode = EasingMode.EaseOut } });
+                s.BeginAnimation(ScaleTransform.ScaleYProperty, new DoubleAnimation(0, 1, TimeSpan.FromMilliseconds(300)) { BeginTime = TimeSpan.FromMilliseconds(60 + order * 60 + i * (month ? 4 : 12)), EasingFunction = new CubicEase { EasingMode = EasingMode.EaseOut } });
             }
             i++;
         }
         dock.Children.Add(bars);
-        if (animate) Anim.Enter(card, 0, 10, 300, 300 + order * 80);
+        if (animate) Anim.Enter(card, 0, 10, 220, 40 + order * 50);
         return card;
     }
 }
