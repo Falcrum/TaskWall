@@ -3,6 +3,7 @@ using System.Collections.Generic;
 using System.Globalization;
 using System.Linq;
 using System.Windows;
+using System.Windows.Automation;
 using System.Windows.Controls;
 using System.Windows.Controls.Primitives;
 using System.Windows.Documents;
@@ -573,6 +574,7 @@ public partial class BoardWindow
         Button Icon(string glyph, string tip, Action a)
         {
             var b = new Button { Style = (Style)FindResource("IconButton"), Content = glyph, FontSize = 10, Padding = new Thickness(5, 3, 5, 3), ToolTip = tip };
+            AutomationProperties.SetName(b, tip); // icon-only: screen readers read the tool tip, not the glyph
             b.Click += (_, _) => a();
             return b;
         }

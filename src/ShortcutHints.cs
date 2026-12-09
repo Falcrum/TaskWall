@@ -35,10 +35,20 @@ public partial class BoardWindow
         // registered before the board's own keys (OnKey): a focused top-bar button gets Enter / Space / ← → first
         PreviewKeyDown += HintKeyDown;
         PreviewKeyUp += HintKeyUp;
-        PreviewMouseDown += (_, _) => { _hintTimer.Stop(); HideHints(); }; // Ctrl+click
+        PreviewMouseDown += (_, e) =>
+        {
+            _hintTimer.Stop();
+            HideHints(); // Ctrl+click
+            // back to the mouse: a click anywhere but the focused top-bar button lets go of the keyboard focus, so the
+            // board's keys (Space, Enter, ← →) work on the tasks again instead of pressing / walking the top bar
+            if (Keyboard.FocusedElement is Button fb && Array.IndexOf(_toolbar, fb) >= 0
+                && !IsInside(e.OriginalSource as DependencyObject, fb))
+                Keyboard.ClearFocus();
+        };
         PreviewMouseWheel += (_, _) => { _hintTimer.Stop(); HideHints(); }; // Ctrl+wheel (zoom)
         Deactivated += (_, _) => { _hintTimer.Stop(); HideHints(); };
         SetupToolbarKeyboard();
+        NameIconButtonsFromTips();
         Loaded += (_, _) => Dispatcher.BeginInvoke(() =>
         {
             var open = Dev.Arg("--open");
@@ -214,6 +224,10 @@ public partial class BoardWindow
         if (Keyboard.Modifiers != ModifierKeys.None) return;
         switch (key)
         {
+            case Key.Enter or Key.Space when _hover?.Row.IsMouseOver == true:
+                // the mouse is on a task: the key is for the task (state / edit), the top bar lets go of the keyboard
+                Keyboard.ClearFocus();
+                break;
             case Key.Enter or Key.Space:
                 e.Handled = true;
                 b.RaiseEvent(new RoutedEventArgs(ButtonBase.ClickEvent, b));
@@ -232,6 +246,24 @@ public partial class BoardWindow
                 Keyboard.ClearFocus();
                 break;
         }
+    }
+
+    static bool _namesFromTips;
+
+    /// <summary>
+    /// Icon-only buttons built in code inside the board (a row's archive / restore / delete glyphs, a subtask's ✕…) get their
+    /// tool tip as the name screen readers read – WPF doesn't use the tool tip, so they'd read the private-use glyph.
+    /// </summary>
+    static void NameIconButtonsFromTips()
+    {
+        if (_namesFromTips) return;
+        _namesFromTips = true;
+        EventManager.RegisterClassHandler(typeof(Button), LoadedEvent, new RoutedEventHandler((s, _) =>
+        {
+            if (s is Button b && b.ToolTip is string tip && tip.Length > 0 && string.IsNullOrEmpty(AutomationProperties.GetName(b))
+                && GetWindow(b) is BoardWindow)
+                AutomationProperties.SetName(b, tip);
+        }));
     }
 
     /// <summary>A rounded ring in the accent round a top-bar button focused with Tab.</summary>
