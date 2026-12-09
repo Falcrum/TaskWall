@@ -342,7 +342,7 @@ public partial class BoardWindow : GlassWindow
         _dayDate = date.Date;
         if (viewChanged) { _view = _lastWeekView; SaveView(_view); }
         Rebuild();
-        if (viewChanged) { Anim.Enter(WeeksGrid, 0, 0, 220); App.Instance.LayoutWindows(); } // a fade: a slide ended between pixels and jumped
+        if (viewChanged) { Anim.SwapIn(WeeksGrid, 0, ms: Anim.Base); App.Instance.LayoutWindows(); } // another view: a fade (a period's step slides, in Rebuild)
     }
 
     ReportView? _reportView;
@@ -399,8 +399,8 @@ public partial class BoardWindow : GlassWindow
             var built = perf.ElapsedMilliseconds;
             Dispatcher.BeginInvoke(() => Log.Error($"perf SetView {v}: build {built} ms, until rendered {perf.ElapsedMilliseconds} ms"), System.Windows.Threading.DispatcherPriority.ContextIdle);
         }
-        // a fade only, no slide: a slide ends between pixels (the UI scale times the screen's) and the view jumped by a pixel when it stopped
-        Anim.Enter(v == ViewMode.Year ? YearHost : v == ViewMode.Timeline ? TimelineHost : v == ViewMode.Report ? ReportHost : WeeksGrid, 0, 0, 140);
+        // another view: a fade only (a step to the next / previous period slides, Rebuild); it lets go of the view when done
+        Anim.SwapIn(v == ViewMode.Year ? YearHost : v == ViewMode.Timeline ? TimelineHost : v == ViewMode.Report ? ReportHost : v == ViewMode.Day ? DayHost : WeeksGrid, 0, ms: Anim.Fast + 40);
         App.Instance.LayoutWindows();
         App.Instance.ScheduleTrim();
     }
@@ -591,7 +591,7 @@ public partial class BoardWindow : GlassWindow
                 DayHost.Children.Add(_dayView);
             }
             _dayView.Show(_dayDate);
-            if (_slideDir != 0) Anim.Enter(DayHost, 50 * _slideDir, 0, 280);
+            if (_slideDir != 0) Anim.SwapIn(DayHost, _slideDir); // the next period in from the right, the previous from the left
         }
         else if (_view == ViewMode.Timeline)
         {
@@ -615,7 +615,7 @@ public partial class BoardWindow : GlassWindow
             YearHost.Children.Clear();
             ReportHost.Visibility = Visibility.Visible;
             ReportPane().Refresh();
-            if (_slideDir != 0) Anim.Enter(ReportHost, 50 * _slideDir, 0, 280);
+            if (_slideDir != 0) Anim.SwapIn(ReportHost, _slideDir); // the next period in from the right, the previous from the left
         }
         else if (_view == ViewMode.Year)
         {
@@ -625,7 +625,7 @@ public partial class BoardWindow : GlassWindow
             YearHost.Children.Clear();
             // the "fill in" animation only when the year view is entered or the year changes, not on every refresh
             YearHost.Children.Add(YearView.Build(_year, Store, d => JumpTo(d), animate: _builtView != ViewMode.Year || _slideDir != 0));
-            if (_slideDir != 0) Anim.Enter(YearHost, 50 * _slideDir, 0, 280);
+            if (_slideDir != 0) Anim.SwapIn(YearHost, _slideDir); // the next period in from the right, the previous from the left
         }
         else
         {
@@ -634,7 +634,7 @@ public partial class BoardWindow : GlassWindow
             YearHost.Children.Clear();
             WeeksGrid.Visibility = Visibility.Visible;
             BuildGrid();
-            if (_slideDir != 0) Anim.Enter(WeeksGrid, 50 * _slideDir, 0, 280);
+            if (_slideDir != 0) Anim.SwapIn(WeeksGrid, _slideDir); // the next period in from the right, the previous from the left
         }
         _slideDir = 0;
         _builtView = _view;
