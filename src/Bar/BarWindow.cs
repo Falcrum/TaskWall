@@ -432,7 +432,12 @@ public sealed class BarWindow : GlassWindow
             if (!_shellHooked) Log.Error("bar: RegisterShellHookWindow refused – the dock hears no windows opened or closed, only the one in front changing");
             _appBar = new AppBar(Hwnd);
             _appBar.PositionChanged += () => Dispatcher.BeginInvoke(() => Moved?.Invoke(), DispatcherPriority.Background);
-            _appBar.FullscreenChanged += full => Dispatcher.BeginInvoke(() => Pause("fullscreen", full));
+            _appBar.FullscreenChanged += full => Dispatcher.BeginInvoke(() =>
+            {
+                // Windows spoke: its word stands again over the bar's own guess (see WatchFullscreen)
+                _fullscreenForced = false;
+                Pause("fullscreen", full);
+            });
         }
         if (top != _top) SetEdge(top);
         // the strip: the glass and its gap from the screen's edge (between the glass and the board the board keeps its own gap)
@@ -504,6 +509,8 @@ public sealed class BarWindow : GlassWindow
 
     DispatcherTimer? _fullscreenCheck;
     int _fullscreenGone;
+    /// <summary>The bar came back on its own guess while Windows' last notice still said "full screen" (it never sent the "off").</summary>
+    bool _fullscreenForced;
 
     [StructLayout(LayoutKind.Sequential)]
     struct MONITORINFO { public int cbSize; public Native.RECT rcMonitor, rcWork; public uint dwFlags; }
@@ -516,24 +523,38 @@ public sealed class BarWindow : GlassWindow
     /// went away (ABN_FULLSCREENAPP off) sometimes never comes – a game closed while another window took over, a film left full screen
     /// on the other monitor – and the bar stayed hidden until TaskWall was restarted. Two looks in a row with nothing covering the
     /// monitor: the bar comes back.
+    /// Windows still thinks the program is full screen then, so it sends no new notice when the program comes back – an exclusive
+    /// full-screen game left with Alt+Tab is minimised, and going back to it changes nothing for Windows. So after such a return the
+    /// look goes on every 2 s while the bar is shown: a window covering the monitor again hides the bar again, until Windows' real
+    /// "off" (or a new "on") ends the guessing.
     /// </summary>
     void WatchFullscreen(bool on)
     {
-        if (!on) { _fullscreenCheck?.Stop(); return; }
+        if (!on && !_fullscreenForced) { _fullscreenCheck?.Stop(); return; }
         _fullscreenGone = 0;
         if (_fullscreenCheck == null)
         {
             _fullscreenCheck = new DispatcherTimer { Interval = TimeSpan.FromSeconds(2) };
             _fullscreenCheck.Tick += (_, _) =>
             {
-                if (!_pauses.Contains("fullscreen")) { _fullscreenCheck.Stop(); return; }
                 try
                 {
-                    if (AnyFullscreen()) { _fullscreenGone = 0; return; }
-                    if (++_fullscreenGone < 2) return;
-                    DockJournal.Note("bar: no full-screen window any more, but Windows didn't say so – shown again");
-                    Log.Error("bar: the full-screen notice never ended – no window covers the monitor any more; the bar shown again");
-                    Pause("fullscreen", false);
+                    if (_pauses.Contains("fullscreen"))
+                    {
+                        if (AnyFullscreen()) { _fullscreenGone = 0; return; }
+                        if (++_fullscreenGone < 2) return;
+                        DockJournal.Note("bar: no full-screen window any more, but Windows didn't say so – shown again");
+                        Log.Error("bar: the full-screen notice never ended – no window covers the monitor any more; the bar shown again");
+                        _fullscreenForced = true; // before the un-pause: it keeps this look going
+                        Pause("fullscreen", false);
+                    }
+                    else if (_fullscreenForced)
+                    {
+                        if (!AnyFullscreen()) return;
+                        DockJournal.Note("bar: a full-screen window is back (Windows still had it on) – hidden again");
+                        Pause("fullscreen", true);
+                    }
+                    else _fullscreenCheck.Stop();
                 }
                 catch (Exception ex) { _fullscreenCheck.Stop(); Log.Error("bar full-screen check", ex); }
             };
