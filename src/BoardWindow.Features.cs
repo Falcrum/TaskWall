@@ -151,6 +151,7 @@ public partial class BoardWindow
 
     async void Sync_Click(object sender, RoutedEventArgs e)
     {
+        foreach (var b in App.Boards) b.FlushNotes();
         foreach (var (_, st) in App.OpenStores()) st.SyncNow();
         if (S.AccountFor(S.Layer).Notion.Configured) await App.Instance.RunNotion(S.Layer);
         SyncText.Text = L.T("zsynchronizowano");

@@ -856,6 +856,113 @@ static class Dev
             pcA.CheckFromPrefetch(); pcB.CheckFromPrefetch(); pcA.SaveFromPrefetch(); pcB.SaveFromPrefetch(); Drive(); pcA.CheckFromPrefetch(); pcB.CheckFromPrefetch();
             Check("sync from background reads: both computers' tasks reach both, nothing lost on the way",
                 new[] { "w tle A", "w tle B", "nowe w pracy", "nowe w domu" }.All(x => Has(pcA, x) && Has(pcB, x)));
+
+            // ----- notes, conflicts, deletions, clocks and broken files between the two computers (0.56)
+            void Exchange() { pcA.SaveNow(); pcB.SaveNow(); Drive(); pcA.CheckDisk(); pcB.CheckDisk(); pcA.SaveNow(); pcB.SaveNow(); Drive(); pcA.CheckDisk(); pcB.CheckDisk(); }
+            // a clock that is fast: the last stamp (and the parts stamped with it) moved on by `by`
+            void Skew(TaskItem t, TimeSpan by)
+            {
+                var was = t.Modified;
+                t.Modified = was + by;
+                if (t.Sync?.At is { } parts) foreach (var k in parts.Keys.ToList()) if (parts[k] == was) parts[k] = was + by;
+            }
+            const string noteDay = "2026-12-01";
+            pcA.SetNote(noteDay, "- [ ] z pracy", basis: ""); // typed at work into an empty note
+            Exchange();
+            bool noteArrived = pcB.Note(noteDay) == "- [ ] z pracy";
+            pcB.SetNote(noteDay, "- [x] z pracy\n- z domu", basis: "- [ ] z pracy"); // edited at home after it arrived …
+            var homeNote = pcB.Data.Notes![noteDay];
+            homeNote.VersionsAt = homeNote.Modified = pcA.Data.Notes![noteDay].Modified.AddHours(-1); // … on a clock an hour behind
+            Exchange();
+            Check("notes: a note written at work reaches home; edited at home (clock an hour behind) the edit wins on both",
+                noteArrived && pcA.Note(noteDay) == "- [x] z pracy\n- z domu" && pcB.Note(noteDay) == pcA.Note(noteDay), $"{noteArrived} A:{pcA.Note(noteDay)} B:{pcB.Note(noteDay)}");
+            const string emptyDay = "2026-12-02";
+            pcA.SetNote(emptyDay, "ważne", basis: "");
+            pcB.Data.Notes![emptyDay] = DayNote.Next(null, "", "PC-B"); // an empty note saved at home without seeing work's …
+            pcB.Data.Notes[emptyDay].VersionsAt = pcB.Data.Notes[emptyDay].Modified = DateTime.UtcNow.AddMinutes(5); // … even a newer one
+            pcB.MarkDirty();
+            Exchange();
+            const string bothDay = "2026-12-03";
+            pcA.SetNote(bothDay, "plan z pracy", basis: "");
+            pcB.SetNote(bothDay, "plan z domu", basis: ""); // both wrote the same day's note before seeing each other's
+            Exchange();
+            Check("notes: an empty note never wipes a written one; written on both without seeing each other – both texts on both computers",
+                pcA.Note(emptyDay) == "ważne" && pcB.Note(emptyDay) == "ważne" && pcA.Note(bothDay) == pcB.Note(bothDay)
+                && pcA.Note(bothDay).Contains("plan z pracy") && pcA.Note(bothDay).Contains("plan z domu") && pcA.Conflicts.Count > 0,
+                $"A:{pcA.Note(emptyDay)}|{pcA.Note(bothDay).Replace("\n", " ")} B:{pcB.Note(emptyDay)}|{pcB.Note(bothDay).Replace("\n", " ")}");
+            // the editor typed over an older text while another computer's version came in: both stay
+            pcA.SetNote("2026-12-04", "z innego komputera");
+            pcA.SetNote("2026-12-04", "napisane tutaj", basis: "");
+            pcA.SetNote("2026-12-05", "z innego komputera");
+            pcA.SetNote("2026-12-05", "", basis: "stary tekst");
+            Check("notes: typing over a note that changed meanwhile keeps both; an emptied editor never wipes the newer text",
+                pcA.Note("2026-12-04").Contains("napisane tutaj") && pcA.Note("2026-12-04").Contains("z innego komputera") && pcA.Note("2026-12-05") == "z innego komputera");
+
+            // the same task edited on both: different parts both stay; the same text on both – the newer one, the other in the bin
+            var both = new TaskItem { Text = "wspólne", Day = "2026-12-01" };
+            pcA.Add(both);
+            Exchange();
+            var onA = pcA.Find(both.Id)!; var onB = pcB.Find(both.Id)!;
+            onA.Done = true; pcA.Changed(onA);
+            onB.Text = "wspólne (dom)"; pcB.Changed(onB);
+            Exchange();
+            bool partsKept = pcA.Find(both.Id) is { Done: true, Text: "wspólne (dom)" } && pcB.Find(both.Id) is { Done: true, Text: "wspólne (dom)" };
+            onA = pcA.Find(both.Id)!; onB = pcB.Find(both.Id)!;
+            onA.Text = "tekst z pracy"; pcA.Changed(onA);
+            System.Threading.Thread.Sleep(20);
+            onB.Text = "tekst z domu"; pcB.Changed(onB);
+            Exchange();
+            bool InBin(BoardStore st, string text) => st.Data.Bin?.Any(e => e.Task.Text == text && !e.Purged) == true;
+            Check("sync: both computers edit one task – a rename on one and 'done' on the other both stay; the same text changed on both: the newer wins, the other is kept in the bin",
+                partsKept && pcA.Find(both.Id)?.Text == "tekst z domu" && pcB.Find(both.Id)?.Text == "tekst z domu" && InBin(pcA, "tekst z pracy") && InBin(pcB, "tekst z pracy")
+                && pcA.Data.Bin!.Count(e => e.Task.Text == "tekst z pracy") == 1,
+                $"{partsKept} A:{pcA.Find(both.Id)?.Text} B:{pcB.Find(both.Id)?.Text} binA:{InBin(pcA, "tekst z pracy")} binB:{InBin(pcB, "tekst z pracy")}");
+            // delete on one, edit on the other (neither saw the other's change): deleted on both, the edit kept in the bin
+            var race = new TaskItem { Text = "wyścig", Day = "2026-12-02" };
+            pcA.Add(race);
+            Exchange();
+            var raceB = pcB.Find(race.Id)!;
+            raceB.Text = "wyścig (poprawione)"; pcB.Changed(raceB);
+            System.Threading.Thread.Sleep(20);
+            pcA.Remove(pcA.Find(race.Id)!);
+            Exchange();
+            Exchange();
+            Check("sync: a task deleted on one computer while edited on the other is gone on both – never brought back – and the edited version waits in the bin",
+                pcA.Find(race.Id) == null && pcB.Find(race.Id) == null && InBin(pcA, "wyścig (poprawione)") && InBin(pcB, "wyścig (poprawione)"),
+                $"A:{pcA.Find(race.Id)?.Text} B:{pcB.Find(race.Id)?.Text}");
+            // a fast clock at work (an hour ahead): home's later edit still wins, on both
+            var skew = new TaskItem { Text = "zegar", Day = "2026-12-03" };
+            pcA.Add(skew);
+            Skew(skew, TimeSpan.FromHours(1));
+            pcA.MarkDirty();
+            Exchange();
+            var skewB = pcB.Find(skew.Id)!;
+            skewB.Text = "zegar (dom)"; pcB.Changed(skewB);
+            Exchange();
+            Check("sync: one computer's clock an hour fast – an edit made after seeing its change still wins on both",
+                pcA.Find(skew.Id)?.Text == "zegar (dom)" && pcB.Find(skew.Id)?.Text == "zegar (dom)" && pcB.ClockAhead != null,
+                $"A:{pcA.Find(skew.Id)?.Text} B:{pcB.Find(skew.Id)?.Text} ahead:{pcB.ClockAhead}");
+            // a third computer's file arriving half-written: skipped (never read as "everything deleted"), read once whole
+            int tasksBefore = pcB.Data.Tasks.Count;
+            var third = Path.Combine(fb, "devices", "board-PC-C.json");
+            File.WriteAllText(third, "{\n  \"Version\": 3,\n  \"Tasks\": [\n    {\n      \"Id\": \"c1\",\n      \"Text\": \"z trzeci");
+            pcB.CheckDisk();
+            bool skipped = pcB.Data.Tasks.Count == tasksBefore && pcB.DeviceSyncs.Any(d => d.Computer == "PC-C" && d.Problem != null);
+            File.WriteAllText(third, System.Text.Json.JsonSerializer.Serialize(new BoardData { Tasks = { new TaskItem { Id = "c1", Text = "z trzeciego" } } }, Json.Options));
+            pcB.CheckDisk();
+            Check("sync: a half-written file of another computer is skipped (nothing lost, shown in the sync health), read when whole",
+                skipped && Has(pcB, "z trzeciego") && pcB.Data.Tasks.Count == tasksBefore + 1 && pcB.DeviceSyncs.Any(d => d.Computer == "PC-C" && d.Problem == null && d.Changes != null),
+                $"{skipped} {pcB.Data.Tasks.Count}/{tasksBefore}");
+            File.Delete(third);
+            // a file of an older version (no part times, no note counters): merged as before – the newer copy as a whole
+            var legacyT = new TaskItem { Id = "old1", Text = "stare", Modified = new DateTime(2026, 11, 1, 0, 0, 0, DateTimeKind.Utc) };
+            var legacyNewer = new TaskItem { Id = "old1", Text = "stare (nowsze)", Modified = new DateTime(2026, 11, 2, 0, 0, 0, DateTimeKind.Utc) };
+            var legacyMerged = BoardStore.Merge(new BoardData { Tasks = { legacyT }, Notes = new() { ["2026-11-01"] = new DayNote { Text = "a", Modified = new DateTime(2026, 11, 1) } } },
+                new BoardData { Tasks = { legacyNewer }, Notes = new() { ["2026-11-01"] = new DayNote { Text = "b", Modified = new DateTime(2026, 11, 2) } } });
+            pcA.ForceSync();
+            Check("sync: files of older versions merge as before (newer whole task / note wins); 'Synchronizuj teraz' reads every file again",
+                legacyMerged.Tasks.Single().Text == "stare (nowsze)" && legacyMerged.Notes!["2026-11-01"].Text == "b" && pcA.LastForcedSync != null
+                && pcA.DeviceSyncs.Any(d => d.Computer == "PC-B"));
             try { Directory.Delete(fa, true); Directory.Delete(fb, true); } catch { }
 
             // the same for the settings: each computer writes its own file, the newest one is taken

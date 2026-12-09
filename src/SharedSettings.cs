@@ -130,9 +130,7 @@ static class SharedSettings
             foreach (var (k, t) in stamps.Where(kv => shared.ContainsKey(kv.Key))) stampNode[k] = t;
             var file = new JsonObject { ["Modified"] = s.SharedModified, ["Computer"] = Environment.MachineName, ["Settings"] = shared, ["Stamps"] = stampNode };
             Directory.CreateDirectory(Path.GetDirectoryName(path)!);
-            var tmp = path + ".tmp";
-            File.WriteAllText(tmp, file.ToJsonString(Json.Options), new UTF8Encoding(false));
-            File.Move(tmp, path, true);
+            SafeFile.Write(path, file.ToJsonString(Json.Options)); // never half a file in the cloud folder
             LastError = null;
         }
         catch (Exception ex) { Log.Error("shared settings save", ex); LastError = ex.Message; }

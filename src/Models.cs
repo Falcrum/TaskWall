@@ -7,7 +7,7 @@ using System.Text.RegularExpressions;
 namespace TaskWall;
 
 /// <summary>Single task. Day == null means the task lives in the backlog.</summary>
-public sealed class TaskItem
+public sealed class TaskItem : IJsonOnDeserialized
 {
     /// <summary>Fields written by a newer version of the app: kept as they are, so an older copy on another computer doesn't drop them.</summary>
     [JsonExtensionData] public Dictionary<string, System.Text.Json.JsonElement>? Extra { get; set; }
@@ -228,14 +228,57 @@ public sealed class TaskItem
     /// <summary>Generated on the fly from a recurring rule; becomes a real task on first interaction.</summary>
     [JsonIgnore] public bool IsVirtual { get; set; }
 
+    /// <summary>
+    /// When each part of the task last changed and short hashes of its earlier texts / checklists, so two computers'
+    /// edits of different parts both stay and a concurrent edit of the text is told from an older version (see
+    /// <see cref="TaskParts"/>). Null: the task was last changed by a version before 0.56 (merged as a whole, as then).
+    /// </summary>
+    public TaskSync? Sync { get; set; }
+    /// <summary>The parts as they were at the last stamp / read / merge: <see cref="Touch"/> stamps the parts that differ.</summary>
+    string[]? _seen;
+    void IJsonOnDeserialized.OnDeserialized() => _seen = TaskParts.All(this);
+    /// <summary>The current parts count as seen (after a merge took another computer's version).</summary>
+    public void MarkSeen() => _seen = TaskParts.All(this);
+
     /// <summary>Never goes backwards, even when this PC's clock is behind the one that wrote the last change.</summary>
-    public void Touch() => Modified = Stamp.After(Modified);
+    public void Touch() => StampAt(Stamp.After(Modified));
+    /// <summary>An automatic change (carried on to today …): one tick newer only, so a real edit made elsewhere meanwhile still wins.</summary>
+    public void Nudge() => StampAt(Modified.AddTicks(1));
+
+    /// <summary>A task last stamped by a version before 0.56 (no part times, or the times of an older edit an older version kept).</summary>
+    [JsonIgnore] public bool IsLegacy => Sync?.At == null || !Sync.At.TryGetValue("*", out var all) || all != Modified;
+
+    void StampAt(DateTime at)
+    {
+        var now = TaskParts.All(this);
+        var before = Modified;
+        bool legacy = IsLegacy;
+        var s = Sync = Sync?.Copy() ?? new TaskSync();
+        if (legacy || s.At == null)
+        {
+            // first stamp since an older version: every part counts as changed when the whole task last did
+            s.At = new Dictionary<string, DateTime>();
+            foreach (var k in TaskParts.Keys) s.At[k] = before;
+        }
+        Modified = at;
+        for (int i = 0; i < TaskParts.Keys.Length; i++)
+        {
+            if (_seen != null && _seen.Length == now.Length && _seen[i] == now[i]) continue;
+            s.At[TaskParts.Keys[i]] = at;
+            // the text / checklist it replaced: an older copy of it elsewhere is an ancestor, not a concurrent edit
+            if (_seen != null && _seen.Length == now.Length && TaskParts.Tracked(i) is { } prefix) s.Remember(prefix + TaskParts.Hash(_seen[i]));
+        }
+        s.At["*"] = at;
+        _seen = now;
+    }
+
     public TaskItem Clone()
     {
         var c = (TaskItem)MemberwiseClone();
         c.Checklist = CopyList(Checklist); // never share the list between two tasks
         c.WorkedDays = WorkedDays == null ? null : new List<string>(WorkedDays);
         c.DayStates = DayStates == null ? null : new Dictionary<string, string>(DayStates);
+        c.Sync = Sync?.Copy();
         return c;
     }
 
@@ -252,6 +295,7 @@ public sealed class TaskItem
         Started = o.Started; Review = o.Review; Testing = o.Testing; Hold = o.Hold;
         DayStates = o.DayStates == null ? null : new Dictionary<string, string>(o.DayStates);
         Extra = o.Extra;
+        Sync = o.Sync?.Copy(); // what was seen stays: Ctrl+Z (CopyFrom, then Changed) stamps the parts it put back
     }
 
     static readonly Regex TagRx = new(@"^\s*\[([^\[\]]{1,24})\]");
@@ -293,6 +337,151 @@ public sealed class CheckItem
 {
     public string Text { get; set; } = "";
     public bool Done { get; set; }
+}
+
+/// <summary>A task's sync stamps: when each part last changed ("*" = the whole task's stamp) and hashes of earlier texts.</summary>
+public sealed class TaskSync
+{
+    /// <summary>Part (<see cref="TaskParts.Keys"/>) → UTC time of its last change; "*" = <see cref="TaskItem.Modified"/> when stamped.</summary>
+    public Dictionary<string, DateTime>? At { get; set; }
+    /// <summary>Short hashes of the texts ("t:…") and checklists ("l:…") this task had before, newest first.</summary>
+    public List<string>? Was { get; set; }
+    [JsonExtensionData] public Dictionary<string, System.Text.Json.JsonElement>? Extra { get; set; }
+
+    public const int WasMax = 16;
+
+    public TaskSync Copy() => new() { At = At == null ? null : new Dictionary<string, DateTime>(At), Was = Was == null ? null : new List<string>(Was), Extra = Extra };
+
+    public void Remember(string hash)
+    {
+        Was ??= new();
+        Was.Remove(hash);
+        Was.Insert(0, hash);
+        if (Was.Count > WasMax) Was.RemoveRange(WasMax, Was.Count - WasMax);
+    }
+}
+
+/// <summary>
+/// The parts of a task that merge on their own between computers: one computer ticking a task done while the other
+/// renames it keeps both. A part is a group of fields that only make sense together (the day with its order, history and hours).
+/// </summary>
+public static class TaskParts
+{
+    public static readonly string[] Keys = { "text", "state", "place", "estimate", "archive", "list", "track", "notion", "origin" };
+    const int TextPart = 0, ListPart = 5;
+    static readonly System.Globalization.CultureInfo Inv = System.Globalization.CultureInfo.InvariantCulture;
+
+    public static string Sig(TaskItem t, int part) => part switch
+    {
+        0 => t.Text,
+        1 => $"{t.Done}|{t.Started}|{t.Review}|{t.Testing}|{t.Hold}",
+        2 => $"{t.Day}|{t.Order.ToString("R", Inv)}|{t.PlanEnd}|{t.Time}|{t.End}|{(t.WorkedDays == null ? "∅" : string.Join(",", t.WorkedDays))}|{(t.DayStates == null ? "∅" : string.Join(",", t.DayStates.OrderBy(kv => kv.Key, StringComparer.Ordinal).Select(kv => kv.Key + "=" + kv.Value)))}",
+        3 => t.Estimate?.ToString("R", Inv) ?? "∅",
+        4 => $"{t.Archived}|{t.ArchivedAt?.Ticks}",
+        5 => t.Checklist == null ? "∅" : string.Join("\u001f", t.Checklist.Select(c => (c.Done ? "1" : "0") + c.Text)),
+        6 => $"{t.TrackedMinutes.ToString("R", Inv)}|{t.TrackStart?.Ticks}",
+        7 => $"{t.NotionId}|{t.Url}|{t.Status}|{t.Priority}|{t.NotionTitle}|{t.ParentNotionId}|{t.NotionSource}",
+        _ => $"{t.RuleId}|{t.RuleDay}|{t.Created?.Ticks}",
+    };
+
+    public static string[] All(TaskItem t) => Enumerable.Range(0, Keys.Length).Select(i => Sig(t, i)).ToArray();
+
+    /// <summary>The prefix of the parts whose earlier versions are remembered (text, checklist).</summary>
+    public static string? Tracked(int part) => part == TextPart ? "t:" : part == ListPart ? "l:" : null;
+
+    public static void Copy(TaskItem to, TaskItem from, int part)
+    {
+        switch (part)
+        {
+            case 0: to.Text = from.Text; break;
+            case 1: to.Done = from.Done; to.Started = from.Started; to.Review = from.Review; to.Testing = from.Testing; to.Hold = from.Hold; break;
+            case 2:
+                to.Day = from.Day; to.Order = from.Order; to.PlanEnd = from.PlanEnd; to.Time = from.Time; to.End = from.End;
+                to.WorkedDays = from.WorkedDays == null ? null : new List<string>(from.WorkedDays);
+                to.DayStates = from.DayStates == null ? null : new Dictionary<string, string>(from.DayStates);
+                break;
+            case 3: to.Estimate = from.Estimate; break;
+            case 4: to.Archived = from.Archived; to.ArchivedAt = from.ArchivedAt; break;
+            case 5: to.Checklist = from.Checklist?.Select(x => new CheckItem { Text = x.Text, Done = x.Done }).ToList(); break;
+            case 6: to.TrackedMinutes = from.TrackedMinutes; to.TrackStart = from.TrackStart; break;
+            case 7: to.NotionId = from.NotionId; to.Url = from.Url; to.Status = from.Status; to.Priority = from.Priority; to.NotionTitle = from.NotionTitle; to.ParentNotionId = from.ParentNotionId; to.NotionSource = from.NotionSource; break;
+            default: to.RuleId = from.RuleId; to.RuleDay = from.RuleDay; to.Created = from.Created; break;
+        }
+    }
+
+    public static string Hash(string s) => Convert.ToHexString(System.Security.Cryptography.SHA256.HashData(System.Text.Encoding.UTF8.GetBytes(s)))[..12];
+
+    static DateTime PartTime(TaskItem t, int part) => t.Sync!.At!.TryGetValue(Keys[part], out var at) ? at : DateTime.MinValue;
+
+    /// <summary>One copy's version of a part is an ancestor of the other's (or the same): no concurrent edit to keep.</summary>
+    static bool Known(TaskItem holder, TaskItem other, int part) =>
+        Sig(holder, part) == Sig(other, part) || holder.Sync?.Was?.Contains(Tracked(part) + Hash(Sig(other, part))) == true;
+
+    /// <summary>
+    /// Merges two copies of one task, both stamped per part (neither <see cref="TaskItem.IsLegacy"/>): each part from the
+    /// copy that changed it last (<paramref name="newer"/>: the copy the rest comes from). A text both computers changed without seeing each
+    /// other's comes back as <paramref name="conflict"/> (the losing copy, kept by the caller); checklists changed on both
+    /// keep every item. The result is the same whichever computer merges.
+    /// </summary>
+    public static TaskItem Merge(TaskItem a, TaskItem b, TaskItem newer, out TaskItem? conflict)
+    {
+        conflict = null;
+        var r = newer.Clone();
+        var older = ReferenceEquals(newer, a) ? b : a;
+        var max = a.Modified > b.Modified ? a.Modified : b.Modified;
+        var at = new Dictionary<string, DateTime>();
+        var was = new List<string>();
+        var joined = new List<int>(); // parts that got a value neither copy had: newer than both, so it stays
+        for (int i = 0; i < Keys.Length; i++)
+        {
+            DateTime ta = PartTime(a, i), tb = PartTime(b, i);
+            // the same time with different values (two first stamps of an older task): by the value itself, so a merge of
+            // the merged copy with either one again picks the same
+            var win = tb > ta ? b : ta > tb ? a : string.CompareOrdinal(Sig(b, i), Sig(a, i)) > 0 ? b : a;
+            var lose = ReferenceEquals(win, a) ? b : a;
+            Copy(r, win, i);
+            at[Keys[i]] = ta > tb ? ta : tb;
+            if (Tracked(i) is not { } prefix || Sig(win, i) == Sig(lose, i)) continue;
+            if (Known(win, lose, i) || Known(lose, win, i)) continue; // one is an older version of the other
+            // both changed it without seeing the other's change: nothing may get lost
+            was.Add(prefix + Hash(Sig(lose, i)));
+            was.Add(prefix + Hash(Sig(win, i)));
+            if (i == ListPart && lose.Checklist is { Count: > 0 } extra && extra.Any(x => win.Checklist?.All(y => y.Text != x.Text) != false))
+            {
+                r.Checklist ??= new();
+                foreach (var x in extra.Where(x => r.Checklist.All(y => y.Text != x.Text))) r.Checklist.Add(new CheckItem { Text = x.Text, Done = x.Done });
+                joined.Add(i);
+            }
+            else if (i == TextPart && lose.Text.Trim().Length > 0)
+            {
+                if (win.Text.Trim().Length == 0) { r.Text = lose.Text; joined.Add(i); } // an empty text never wins over a written one
+                else conflict = lose.Clone();
+            }
+        }
+        if (joined.Count > 0)
+        {
+            max = max.AddTicks(1);
+            foreach (var i in joined) at[Keys[i]] = max;
+            if (joined.Contains(ListPart)) was.Add("l:" + Hash(Sig(r, ListPart)));
+        }
+        r.Modified = max;
+        at["*"] = max;
+        var sync = new TaskSync { At = at, Extra = newer.Sync?.Extra };
+        // what both copies remember (and the versions just merged), newest first, a fixed order on both computers
+        var remembered = was.Concat((newer.Sync?.Was ?? new List<string>()).Interleave(older.Sync?.Was ?? new List<string>())).Distinct().Take(TaskSync.WasMax).ToList();
+        if (remembered.Count > 0) sync.Was = remembered;
+        r.Sync = sync;
+        return r;
+    }
+
+    static IEnumerable<string> Interleave(this List<string> x, List<string> y)
+    {
+        for (int i = 0; i < Math.Max(x.Count, y.Count); i++)
+        {
+            if (i < x.Count) yield return x[i];
+            if (i < y.Count) yield return y[i];
+        }
+    }
 }
 
 /// <summary>
@@ -653,6 +842,66 @@ public sealed class DayNote
     [JsonExtensionData] public Dictionary<string, System.Text.Json.JsonElement>? Extra { get; set; }
     public string Text { get; set; } = "";
     public DateTime Modified { get; set; } = DateTime.UtcNow;
+    /// <summary>The computer that wrote this version.</summary>
+    public string? By { get; set; }
+    /// <summary>
+    /// Version counter per computer (bumped by each edit there): a copy whose counters are all at least the other's has
+    /// seen it, whatever the two clocks say; neither = both were written without seeing each other (kept both).
+    /// </summary>
+    public Dictionary<string, long>? Versions { get; set; }
+    /// <summary><see cref="Modified"/> when <see cref="Versions"/> was set: differs = an older version (which keeps the counters as they were) edited it since.</summary>
+    public DateTime? VersionsAt { get; set; }
+
+    [JsonIgnore] bool Counted => Versions != null && VersionsAt == Modified;
+
+    /// <summary>The next version of a note written on <paramref name="device"/> (its counter one up).</summary>
+    public static DayNote Next(DayNote? previous, string text, string device)
+    {
+        var at = Stamp.After(previous?.Modified ?? DateTime.MinValue);
+        var v = previous?.Versions == null ? new Dictionary<string, long>() : new Dictionary<string, long>(previous.Versions);
+        v[device] = v.GetValueOrDefault(device) + 1;
+        return new DayNote { Text = text, Modified = at, By = device, Versions = v, VersionsAt = at, Extra = previous?.Extra };
+    }
+
+    /// <summary>The header put above another computer's version when both edited a note without seeing each other's.</summary>
+    public static string ConflictHeader => L.T("Wersja z innego komputera (obie zmiany zachowane):");
+
+    /// <summary>Both versions in one note: this one, then the other under a line and <see cref="ConflictHeader"/>.</summary>
+    public static string Join(string mine, string theirs) => mine.TrimEnd() + "\n\n---\n**" + ConflictHeader + "**\n\n" + theirs.Trim();
+
+    /// <summary>
+    /// Two copies of one day's note. Counted on both sides: the one that has seen the other wins (clocks don't matter);
+    /// written without seeing each other: an empty one never wins over a written one, otherwise both texts stay. From
+    /// an older version (no counters): the newer one, as before. The same on both computers, whichever merges.
+    /// </summary>
+    public static DayNote Merge(DayNote a, DayNote b)
+    {
+        static int Cmp(DayNote x, DayNote y)
+        {
+            int c = x.Modified.CompareTo(y.Modified);
+            if (c == 0) c = string.CompareOrdinal(x.By ?? "", y.By ?? "");
+            return c != 0 ? c : string.CompareOrdinal(x.Text, y.Text);
+        }
+        var newer = Cmp(b, a) > 0 ? b : a;
+        var older = ReferenceEquals(newer, a) ? b : a;
+        if (!a.Counted || !b.Counted) return newer;
+        bool aSeen = b.Versions!.All(kv => a.Versions!.GetValueOrDefault(kv.Key) >= kv.Value);
+        bool bSeen = a.Versions!.All(kv => b.Versions!.GetValueOrDefault(kv.Key) >= kv.Value);
+        if (aSeen && !bSeen) return a;
+        if (bSeen && !aSeen) return b;
+        if (a.Text == b.Text || (aSeen && bSeen)) return newer;
+        // written without seeing each other
+        var v = new Dictionary<string, long>(a.Versions!);
+        foreach (var kv in b.Versions!) v[kv.Key] = Math.Max(v.GetValueOrDefault(kv.Key), kv.Value);
+        string text;
+        if (older.Text.Trim().Length == 0) text = newer.Text;
+        else if (newer.Text.Trim().Length == 0) text = older.Text;
+        else if (newer.Text.Contains(older.Text.Trim(), StringComparison.Ordinal)) text = newer.Text;
+        else if (older.Text.Contains(newer.Text.Trim(), StringComparison.Ordinal)) text = older.Text;
+        else text = Join(newer.Text, older.Text);
+        var at = newer.Modified.AddTicks(1);
+        return new DayNote { Text = text, Modified = at, By = newer.By, Versions = v, VersionsAt = at, Extra = newer.Extra };
+    }
 }
 
 /// <summary>Legacy (v1–v3 trash); converted to archived tasks on load.</summary>
@@ -671,6 +920,11 @@ public sealed class BoardData
     public List<TaskItem> Tasks { get; set; } = new();
     /// <summary>Tombstones: task id -> deletion time (UTC). Needed so deletions survive merging.</summary>
     public Dictionary<string, DateTime> Deleted { get; set; } = new();
+    /// <summary>
+    /// Task id → the <see cref="TaskItem.Modified"/> of the version that was deleted: a copy edited elsewhere after that
+    /// (without seeing the deletion) goes to the bin instead of being dropped. Null in files of versions before 0.56.
+    /// </summary>
+    public Dictionary<string, DateTime>? DeletedFrom { get; set; }
     /// <summary>yyyy-MM-dd -> day marks.</summary>
     public Dictionary<string, DayInfo> Days { get; set; } = new();
     public List<RecurringRule> Rules { get; set; } = new();

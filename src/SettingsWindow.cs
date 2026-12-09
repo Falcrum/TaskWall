@@ -235,6 +235,17 @@ public sealed class SettingsWindow : DarkWindow
         folder.Children.Add(FolderRow(id));
         _syncStatus = new TextBlock { FontSize = 11, TextWrapping = TextWrapping.Wrap, Margin = new Thickness(0, 4, 0, 0), Foreground = Ui.Res("FgFaint"), Tag = store };
         folder.Children.Add(_syncStatus);
+        // everything read and merged again, now (what was typed goes first)
+        var syncNow = Btn(L.T("Synchronizuj teraz"), "LinkButton", (_, _) =>
+        {
+            foreach (var b in App.Boards) b.FlushNotes();
+            store.ForceSync();
+            if (ReferenceEquals(store, App.Store)) foreach (var b in App.Boards) b.OnExternalChange(quiet: true);
+            UpdateStatus();
+        });
+        syncNow.HorizontalAlignment = HorizontalAlignment.Left;
+        syncNow.ToolTip = L.T("Zapisuje zmiany z tego komputera i od nowa czyta oraz scala pliki wszystkich komputerów (nie tylko te, które się zmieniły).");
+        folder.Children.Add(syncNow);
         UpdateStatus();
         p.Children.Add(Group(L.T("Konto"), Row(L.T("Nazwa konta"), null, name), Stacked(L.T("Folder danych"), L.T("Tu są zadania, kopie dzienne i raporty konta. Folder na Dysku Google albo w OneDrive synchronizuje komputery."), folder)));
 
@@ -1044,7 +1055,21 @@ public sealed class SettingsWindow : DarkWindow
         if (_syncStatus?.Tag is not BoardStore st) return;
         string saved = st.LastSaved is { } s ? s.ToString("HH:mm:ss") : "—";
         string ext = st.LastExternalChange is { } x ? x.ToString("HH:mm:ss") : "—";
-        _syncStatus.Text = L.F("Ostatni zapis: {0}   ·   zmiany z innego komputera: {1}   ·   kopie dzienne w podfolderze backup", saved, ext);
+        var text = new System.Text.StringBuilder(L.F("Ostatni zapis: {0}   ·   zmiany z innego komputera: {1}   ·   kopie dzienne w podfolderze backup", saved, ext));
+        // the sync health: each other computer's file – when written, when something came from it and what; problems
+        static string T(DateTime? t) => t is { } v ? (v.Date == DateTime.Today ? v.ToString("HH:mm:ss") : v.ToString("d MMM HH:mm", BoardWindow.Pl)) : "—";
+        foreach (var d in st.DeviceSyncs)
+        {
+            text.Append('\n').Append(L.F("{0}: plik z {1}, ostatnio scalono {2}", d.Computer, T(d.FileTime), T(d.Merged)));
+            if (d.Merged != null && d.Changes != null) text.Append(" (").Append(d.Changes).Append(')');
+            if (d.Problem != null) text.Append("  ⚠ ").Append(d.Problem);
+        }
+        if (st.LastForcedSync is { } forced) text.Append('\n').Append(L.F("Pełna synchronizacja: {0}", T(forced)));
+        if (st.ClockAhead is { } ahead)
+            text.Append('\n').Append("⚠ ").Append(L.F("Zegar jednego z komputerów spieszy się o ok. {0} min – zmiany i tak scalają się w dobrej kolejności, ale warto go ustawić.", Math.Max(1, (int)Math.Round(ahead.TotalMinutes))));
+        foreach (var (at, what) in st.Conflicts.TakeLast(3)) text.Append('\n').Append("⚠ ").Append(T(at)).Append("  ").Append(what);
+        if (st.LastError != null) text.Append('\n').Append("⚠ ").Append(L.F("Ostatni błąd: {0}", st.LastError));
+        _syncStatus.Text = text.ToString();
     }
 
     void UpdateCalStatus()
