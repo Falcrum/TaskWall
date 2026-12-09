@@ -13,8 +13,8 @@ namespace TaskWall;
 
 /// <summary>
 /// The keyboard: a selected task moved with the arrows (↑ ↓ in the day, ← → to the next day, Ctrl+← → takes the task
-/// along) and the command palette (Ctrl+K) – one box for views, going to a date, adding, searching and the selected
-/// task's actions.
+/// along) and the list of every board action with its shortcut – the command palette (Ctrl+K, src/CommandPalette.cs)
+/// and the shortcut hints (Ctrl held, src/ShortcutHints.cs) both read it.
 /// </summary>
 public partial class BoardWindow
 {
@@ -108,144 +108,48 @@ public partial class BoardWindow
         return true;
     }
 
-    // ---------- the command palette (Ctrl+K) ----------
+    // ---------- every board action with its shortcut (the command palette, the shortcut hints) ----------
 
-    sealed record Command(string Title, string Group, Action Run, string? Hint = null);
-
-    Border? _palette;
-    TextBox? _paletteBox;
-    StackPanel? _paletteList;
-    List<Command> _shown = new();
-    int _paletteIndex;
-
-    /// <summary>Dev runs (--open palette=text): a task picked with ↓, the palette open with that text in it.</summary>
-    public void DevPalette(string text)
+    /// <summary>
+    /// One action of the board: what it says, its group, what it does, its shortcut (shown as key caps), a faint hint
+    /// after the title and the key it is remembered by among the last used ones ("" = never remembered: it names a task).
+    /// </summary>
+    sealed record Command(string Title, string Group, Action Run, string? Keys = null, string? Hint = null, string? Id = null)
     {
-        Arrow(Key.Down, false);
-        Arrow(Key.Down, false);
-        OpenPalette();
-        bool run = text.StartsWith("run:");
-        _paletteBox!.Text = run ? text[4..] : text;
-        if (run && _shown.Count > 0) RunPalette(_shown[0]); // "run:na jutro" – the first match, done
+        public string Key => Id ?? Title;
     }
 
-    public void OpenPalette()
+    /// <summary>The settings' sections as the palette offers them (key, Polish title – as in SettingsWindow).</summary>
+    static readonly (string Key, string Title)[] SettingsSections =
     {
-        if (_palette == null)
-        {
-            _paletteBox = new TextBox { FontSize = 15, BorderThickness = new Thickness(0), Background = Brushes.Transparent, Foreground = Res("Fg"), CaretBrush = Res("Fg"), Padding = new Thickness(2, 4, 2, 8) };
-            _paletteList = new StackPanel();
-            var hint = new TextBlock { FontSize = 10.5, Foreground = Res("FgFaint"), Margin = new Thickness(2, 6, 0, 0), Text = L.T("↑ ↓ wybór · Enter wykonaj · Esc zamknij · wpisz datę („pt”, „12.11”, „T45”), zadanie do dodania albo czego szukać") };
-            var stack = new StackPanel();
-            stack.Children.Add(_paletteBox);
-            stack.Children.Add(new Border { Height = 1, Background = Res("Line"), Margin = new Thickness(0, 0, 0, 6) });
-            stack.Children.Add(_paletteList);
-            stack.Children.Add(hint);
-            _palette = new Border
-            {
-                Width = 600, HorizontalAlignment = HorizontalAlignment.Center, VerticalAlignment = VerticalAlignment.Top, Margin = new Thickness(0, 60, 0, 0),
-                Padding = new Thickness(14, 10, 14, 10), CornerRadius = new CornerRadius(12), BorderThickness = new Thickness(1),
-                BorderBrush = Res("Line"), Child = stack,
-                Effect = new DropShadowEffect { BlurRadius = 30, ShadowDepth = 6, Opacity = 0.45, Color = Colors.Black },
-            };
-            _palette.SetResourceReference(Border.BackgroundProperty, "MenuBg");
-            Grid.SetColumnSpan(_palette, 2);
-            Panel.SetZIndex(_palette, 1000);
-            BodyRoot.Children.Add(_palette);
-            _paletteBox.TextChanged += (_, _) => FillPalette();
-            _paletteBox.PreviewKeyDown += PaletteKey;
-            _paletteBox.LostKeyboardFocus += (_, e) => { if (e.NewFocus is not DependencyObject f || !IsInside(f, _palette)) ClosePalette(); };
-        }
-        _palette.Visibility = Visibility.Visible;
-        _paletteBox!.Text = "";
-        FillPalette();
-        Anim.Enter(_palette, 0, -8, 180);
-        Activate();
-        Dispatcher.BeginInvoke(() => { _paletteBox.Focus(); Keyboard.Focus(_paletteBox); }, System.Windows.Threading.DispatcherPriority.Input);
-    }
+        ("general", "Ogólne"), ("look", "Wygląd"), ("board", "Tablica"), ("screen", "Ekran i rozmiar"), ("bar", "Pasek i dock"),
+        ("weather", "Pogoda"), ("accounts", "Konta"), ("connections", "Połączenia"), ("info", "Info"),
+    };
 
-    void ClosePalette()
+    /// <summary>
+    /// The main shortcuts, for the overlay shown while Ctrl / Alt is held (and the first-run guide): the same keys the
+    /// palette shows next to its actions.
+    /// </summary>
+    static (string Keys, string What)[] MainShortcuts() => new[]
     {
-        if (_palette == null || _palette.Visibility != Visibility.Visible) return;
-        _palette.Visibility = Visibility.Collapsed;
-    }
-
-    void PaletteKey(object sender, KeyEventArgs e)
-    {
-        switch (e.Key)
-        {
-            case Key.Escape: e.Handled = true; ClosePalette(); break;
-            case Key.Down: e.Handled = true; if (_shown.Count > 0) { _paletteIndex = (_paletteIndex + 1) % _shown.Count; MarkPalette(); } break;
-            case Key.Up: e.Handled = true; if (_shown.Count > 0) { _paletteIndex = (_paletteIndex + _shown.Count - 1) % _shown.Count; MarkPalette(); } break;
-            case Key.Enter: e.Handled = true; if (_paletteIndex < _shown.Count) RunPalette(_shown[_paletteIndex]); break;
-        }
-    }
-
-    void RunPalette(Command c)
-    {
-        ClosePalette();
-        Dispatcher.BeginInvoke(() =>
-        {
-            try { c.Run(); } catch (Exception ex) { Log.Error("palette " + c.Title, ex); }
-        }, System.Windows.Threading.DispatcherPriority.Input);
-    }
-
-    static readonly CompareInfo PaletteCmp = CultureInfo.InvariantCulture.CompareInfo;
-
-    /// <summary>Every word typed is somewhere in the title (no case, no Polish letters needed: "zrob" finds "zrobione").</summary>
-    static bool Matches(string title, string[] words) =>
-        words.All(w => PaletteCmp.IndexOf(title, w, CompareOptions.IgnoreCase | CompareOptions.IgnoreNonSpace) >= 0);
-
-    void FillPalette()
-    {
-        var q = _paletteBox!.Text.Trim();
-        var words = q.Split(' ', StringSplitOptions.RemoveEmptyEntries);
-        var all = PaletteCommands();
-        var list = q.Length == 0 ? all : all.Where(c => Matches(c.Title + " " + c.Group, words)).ToList();
-        if (q.Length > 0)
-        {
-            // what the text itself can be: a date to go to, a task to add, a search
-            if (WeekOrDay(q) is { } day)
-                list.Insert(0, new Command(L.F("Pokaż {0}", day.ToString("dddd d MMMM yyyy", Pl)), L.T("Przejdź"), () => { _sel = null; JumpTo(day); }));
-            var target = _sel?.Day ?? (IsWeekView ? DayKey(_view == ViewMode.Day ? _dayDate : DateTime.Today) : DayKey(DateTime.Today));
-            var add = new Command(L.F("Dodaj zadanie: {0}", q), L.T("Dodaj"), () =>
-            {
-                if (AddChange(q, target, out _) is { } change) Do(change);
-            }, L.F("na {0} (albo dzień z tekstu: „jutro”, „pt”)", ParseKey(target).ToString("ddd d MMM", Pl)));
-            var find = new Command(L.F("Szukaj: {0}", q), L.T("Szukaj"), () => ShowSearch(q));
-            if (list.Count == 0) { list.Add(add); list.Add(find); }
-            else { list.Add(add); list.Add(find); }
-        }
-        _shown = list.Take(10).ToList();
-        _paletteIndex = 0;
-        _paletteList!.Children.Clear();
-        foreach (var c in _shown)
-        {
-            var row = new Grid { Margin = new Thickness(0, 1, 0, 1) };
-            row.ColumnDefinitions.Add(new ColumnDefinition());
-            row.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
-            var title = new TextBlock { FontSize = 13, Foreground = Res("Fg"), TextTrimming = TextTrimming.CharacterEllipsis };
-            title.Inlines.Add(new System.Windows.Documents.Run(c.Title));
-            if (c.Hint != null) title.Inlines.Add(new System.Windows.Documents.Run("   " + c.Hint) { Foreground = Res("FgFaint"), FontSize = 11 });
-            row.Children.Add(title);
-            var group = new TextBlock { Text = c.Group.ToUpper(Pl), FontSize = 9.5, FontWeight = FontWeights.SemiBold, Foreground = Res("FgFaint"), VerticalAlignment = VerticalAlignment.Center, Margin = new Thickness(12, 0, 0, 0) };
-            Grid.SetColumn(group, 1);
-            row.Children.Add(group);
-            var item = new Border { Child = row, Padding = new Thickness(8, 5, 8, 5), CornerRadius = new CornerRadius(6), Cursor = Cursors.Hand, Background = Brushes.Transparent };
-            var cmd = c;
-            item.MouseLeftButtonUp += (_, e) => { e.Handled = true; RunPalette(cmd); };
-            item.MouseEnter += (_, _) => { _paletteIndex = _shown.IndexOf(cmd); MarkPalette(); };
-            _paletteList.Children.Add(item);
-        }
-        if (_shown.Count == 0) _paletteList.Children.Add(new TextBlock { Text = L.T("Nic nie pasuje."), Foreground = Res("FgFaint"), Margin = new Thickness(8, 4, 0, 4) });
-        MarkPalette();
-    }
-
-    void MarkPalette()
-    {
-        for (int i = 0; i < _paletteList!.Children.Count; i++)
-            if (_paletteList.Children[i] is Border b) b.Background = i == _paletteIndex ? B(Th.Ink(0x24)) : Brushes.Transparent;
-    }
+        ("Ctrl+K", L.T("Paleta komend – wszystkie akcje")),
+        ("Ctrl+F", L.T("Szukaj wszędzie")),
+        ("Ctrl+Z", L.T("Cofnij")),
+        ("F1", L.T("Skróty i pomoc")),
+        ("1 … 7", L.T("Widoki: dzień, tydzień, 2 tygodnie, miesiąc, rok, timeline, raport")),
+        ("← →", L.T("Poprzedni / następny okres")),
+        ("T", L.T("Dziś")),
+        ("B / A", L.T("Backlog / archiwum")),
+        ("↑ ↓", L.T("Wybierz zadanie")),
+        ("Ctrl+← →", L.T("Przenieś wybrane zadanie o dzień")),
+        ("Spacja", L.T("Następny stan zadania")),
+        ("Shift+1 … 3", L.T("Priorytet ! !! !!! (Shift+0: bez)")),
+        ("F2 / Enter", L.T("Edytuj zadanie")),
+        ("H", L.T("Wstrzymaj / wznów (hold)")),
+        ("Delete", L.T("Usuń zadanie")),
+        ("Ctrl+1 / 2", L.T("Konto Praca / Prywatne")),
+        ("F11", L.T("Tablica na cały ekran")),
+    };
 
     /// <summary>"T45" / "tydzień 45" → that week's Monday; otherwise a day as the add box reads it ("pt", "12.11", "jutro").</summary>
     static DateTime? WeekOrDay(string q)
@@ -262,51 +166,84 @@ public partial class BoardWindow
         return SmartAdd.ParseDay(q) is { } d && p.Text.Trim() == q ? d : null; // a bare date the add box keeps as text ("12.11")
     }
 
+    /// <summary>Every action of the board right now, in groups: the selected task's, views, actions, settings, help.</summary>
     List<Command> PaletteCommands()
     {
-        var go = L.T("Widok");
-        var list = new List<Command>
-        {
-            new(L.T("Dziś"), go, () => Today_Click(this, new RoutedEventArgs()), "T"),
-            new(L.T("Dzień"), go, () => SetView(ViewMode.Day), "1"),
-            new(L.T("1 tydzień"), go, () => SetView(ViewMode.Week1), "2"),
-            new(L.T("2 tygodnie"), go, () => SetView(ViewMode.Week2), "3"),
-            new(L.T("Miesiąc"), go, () => SetView(ViewMode.Month), "4"),
-            new(L.T("Rok"), go, () => SetView(ViewMode.Year), "5"),
-            new("Timeline", go, () => SetView(ViewMode.Timeline), "6"),
-            new(L.T("Raport"), go, () => SetView(ViewMode.Report), "7"),
-            new(L.T("Poprzedni okres"), go, () => Step(-1), "←"),
-            new(L.T("Następny okres"), go, () => Step(1), "→"),
-        };
+        var list = new List<Command>();
         var t = SelectedTask();
         if (t != null)
         {
             var sel = L.T("Zaznaczone");
             var name = Short(TaskItem.Tags(t.Text, out var rest) is { Count: > 0 } ? rest : t.Text);
-            list.Insert(0, new(L.F("{0}: następny stan", name), sel, () => SetState(t, NextState(t)), L.T("spacja")));
-            list.Insert(1, new(L.F("{0}: zrobione", name), sel, () => SetState(t, TaskState.Done)));
-            list.Insert(2, t.IsHold ? new(L.F("{0}: wznów (koniec hold)", name), sel, () => SetState(t, WorkState(t)), "H") : new(L.F("{0}: hold – wstrzymane", name), sel, () => SetState(t, TaskState.Hold), "H"));
-            list.Insert(3, new(L.F("{0}: na dziś", name), sel, () => { _sel = (t.Id, DayKey(DateTime.Today)); Do(() => MoveToEnd(t, DayKey(DateTime.Today))); }));
-            list.Insert(4, new(L.F("{0}: na jutro", name), sel, () => { _sel = (t.Id, DayKey(DateTime.Today.AddDays(1))); Do(() => MoveToEnd(t, DayKey(DateTime.Today.AddDays(1)))); }));
-            list.Insert(5, new(L.F("{0}: do backlogu", name), sel, () => { _sel = null; Do(() => ToBacklog(t)); }));
-            list.Insert(6, new(L.F("{0}: edytuj", name), sel, () => EditSomewhere(t, null, null), "Enter / F2"));
-            for (int p = 1; p <= 3; p++) { var pn = SmartAdd.PriorityName(p); list.Add(new(L.F("{0}: priorytet {1}", name, new string('!', p)), sel, () => SetPriority(t, pn), $"Shift+{p}")); }
+            list.Add(new(L.F("{0}: następny stan", name), sel, () => SetState(t, NextState(t)), L.T("Spacja"), Id: ""));
+            list.Add(new(L.F("{0}: zrobione", name), sel, () => SetState(t, TaskState.Done), Id: ""));
+            list.Add(t.IsHold ? new(L.F("{0}: wznów (koniec hold)", name), sel, () => SetState(t, WorkState(t)), "H", Id: "") : new(L.F("{0}: hold – wstrzymane", name), sel, () => SetState(t, TaskState.Hold), "H", Id: ""));
+            list.Add(new(L.F("{0}: na dziś", name), sel, () => { _sel = (t.Id, DayKey(DateTime.Today)); Do(() => MoveToEnd(t, DayKey(DateTime.Today))); }, Id: ""));
+            list.Add(new(L.F("{0}: na jutro", name), sel, () => { _sel = (t.Id, DayKey(DateTime.Today.AddDays(1))); Do(() => MoveToEnd(t, DayKey(DateTime.Today.AddDays(1)))); }, Id: ""));
+            list.Add(new(L.F("{0}: do backlogu", name), sel, () => { _sel = null; Do(() => ToBacklog(t)); }, Id: ""));
+            list.Add(new(L.F("{0}: edytuj", name), sel, () => EditSomewhere(t, null, null), "F2 / Enter", Id: ""));
+            for (int p = 1; p <= 3; p++) { var pn = SmartAdd.PriorityName(p); list.Add(new(L.F("{0}: priorytet {1}", name, new string('!', p)), sel, () => SetPriority(t, pn), $"Shift+{p}", Id: "")); }
         }
+
+        var go = L.T("Widok");
+        list.Add(new(L.T("Dziś"), go, () => Today_Click(this, new RoutedEventArgs()), "T", Id: "today"));
+        list.Add(new(L.T("Dzień"), go, () => SetView(ViewMode.Day), "1", Id: "view-day"));
+        list.Add(new(L.T("1 tydzień"), go, () => SetView(ViewMode.Week1), "2", Id: "view-week1"));
+        list.Add(new(L.T("2 tygodnie"), go, () => SetView(ViewMode.Week2), "3", Id: "view-week2"));
+        list.Add(new(L.T("Miesiąc"), go, () => SetView(ViewMode.Month), "4", Id: "view-month"));
+        list.Add(new(L.T("Rok"), go, () => SetView(ViewMode.Year), "5", Id: "view-year"));
+        list.Add(new("Timeline", go, () => SetView(ViewMode.Timeline), "6", Id: "view-timeline"));
+        list.Add(new(L.T("Raport"), go, () => SetView(ViewMode.Report), "7", Id: "view-report"));
+        list.Add(new(L.T("Poprzedni okres"), go, () => Step(-1), "←", Id: "prev"));
+        list.Add(new(L.T("Następny okres"), go, () => Step(1), "→", Id: "next"));
+        if (!IsSecond) list.Add(new(S.BoardMax ? L.T("Tablica w swoim rozmiarze") : L.T("Tablica na cały ekran"), go, ToggleMax, "F11", Id: "max"));
+
         var act = L.T("Akcje");
-        list.Add(new(L.T("Dodaj spotkanie…"), act, () => AlarmWindow.Edit(Store, null, _sel is { } s ? ParseKey(s.Day) : DateTime.Today, meeting: true)));
-        list.Add(new(L.T("Dodaj alarm…"), act, () => AlarmWindow.Edit(Store, null, _sel is { } s2 ? ParseKey(s2.Day) : DateTime.Today)));
-        if (Overdue().Count > 0) list.Add(new(L.F("Przenieś niezrobione na dziś ({0})", Overdue().Count), act, () => RollOverdue()));
-        list.Add(new(L.T("Szukaj wszędzie…"), act, OpenSearch, "Ctrl+F"));
-        list.Add(new("Backlog", act, () => TogglePanel(archive: false), "B"));
-        list.Add(new(L.T("Archiwum"), act, () => TogglePanel(archive: true), "A"));
-        list.Add(new(L.T("Raport tygodniowy"), act, () => ShowReport(ReportDay(), month: false), "R"));
-        list.Add(new(L.T("Raport miesięczny"), act, () => ShowReport(ReportDay(), month: true)));
-        list.Add(new(L.T("Synchronizuj teraz"), act, () => Sync_Click(this, new RoutedEventArgs())));
-        foreach (var a in S.Accounts.Where(a => a.Id != S.Layer)) { var id = a.Id; list.Add(new(L.F("Konto: {0}", App.AccountName(id)), act, () => App.Instance.SwitchLayer(id), id == "work" ? "Ctrl+1" : "Ctrl+2")); }
-        if (!IsSecond) list.Add(new(S.BoardMax ? L.T("Tablica w swoim rozmiarze") : L.T("Tablica na cały ekran"), act, ToggleMax, "F11"));
-        list.Add(new(L.T("Ukryj tablicę"), act, () => App.Instance.SetBoardHidden(true)));
-        list.Add(new(L.T("Ustawienia"), act, () => App.Instance.ShowSettings()));
-        list.Add(new(L.T("Skróty i pomoc"), act, HelpWindow.ShowHelp, "F1"));
+        list.Add(new(L.T("Nowe zadanie na dziś"), act, QuickAdd, Hint: L.T("albo wpisz jego tekst tutaj"), Id: "add"));
+        list.Add(new(L.T("Dodaj spotkanie…"), act, () => AlarmWindow.Edit(Store, null, _sel is { } s ? ParseKey(s.Day) : DateTime.Today, meeting: true), Id: "meeting"));
+        list.Add(new(L.T("Dodaj alarm…"), act, () => AlarmWindow.Edit(Store, null, _sel is { } s2 ? ParseKey(s2.Day) : DateTime.Today), Id: "alarm"));
+        list.Add(new(L.T("Alarmy i spotkania"), act, () => Alarm_Click(this, new RoutedEventArgs()), Id: "alarms"));
+        if (Overdue().Count > 0) list.Add(new(L.F("Przenieś niezrobione na dziś ({0})", Overdue().Count), act, () => RollOverdue(), Id: "overdue"));
+        list.Add(new(L.T("Szukaj wszędzie…"), act, OpenSearch, "Ctrl+F", Id: "search"));
+        list.Add(new("Backlog", act, () => TogglePanel(archive: false), "B", Id: "backlog"));
+        list.Add(new(L.T("Archiwum"), act, () => TogglePanel(archive: true), "A", Id: "archive"));
+        list.Add(new(L.T("Cofnij"), act, Undo, "Ctrl+Z", Id: "undo"));
+        if (_view is not (ViewMode.Year or ViewMode.Timeline or ViewMode.Report))
+            list.Add(new(L.T("Wyczyść zrobione → archiwum"), act, () => ClearDone_Click(this, new RoutedEventArgs()), Hint: L.T("z tego, co widać"), Id: "clear-done"));
+        list.Add(new(L.T("Raport tygodniowy"), act, () => ShowReport(ReportDay(), month: false), "R", Id: "report-week"));
+        list.Add(new(L.T("Raport miesięczny"), act, () => ShowReport(ReportDay(), month: true), Id: "report-month"));
+        list.Add(new(L.T("Eksport do CSV / HTML"), act, () => ShowReport(ReportDay(), month: _view is ViewMode.Month or ViewMode.Year), Hint: L.T("w raporcie: przyciski CSV i HTML"), Id: "export"));
+        list.Add(new(L.T("Synchronizuj teraz"), act, () => Sync_Click(this, new RoutedEventArgs()), Id: "sync"));
+        list.Add(new(L.T("Importuj z Notion…"), act, () => App.Instance.ImportNotion(), Id: "import"));
+        list.Add(new(L.T("Odśwież kalendarze"), act, () => App.Instance.RefreshCalendars(), Id: "calendars"));
+        list.Add(new(L.T("Otwórz folder danych"), act, () => OpenUrl(Store.Folder), Id: "folder"));
+        foreach (var a in S.Accounts.Where(a => a.Id != S.Layer))
+        {
+            var id = a.Id;
+            list.Add(new(L.F("Przełącz konto: {0}", App.AccountName(id)), act, () => App.Instance.SwitchLayer(id), id == "work" ? "Ctrl+1" : "Ctrl+2", Id: "account-" + id));
+        }
+        list.Add(new(L.T("Ukryj tablicę"), act, () => App.Instance.SetBoardHidden(true), Id: "hide"));
+
+        var set = L.T("Ustawienia");
+        list.Add(new(L.T("Ustawienia"), set, () => App.Instance.ShowSettings(), Id: "settings"));
+        foreach (var (key, title) in SettingsSections)
+        {
+            var k = key;
+            list.Add(new(L.F("Ustawienia: {0}", L.T(title)), set, () => App.Instance.ShowSettings(k), Id: "settings-" + k));
+        }
+        foreach (var (theme, title) in new[] { ("light", "Jasny"), ("dark", "Glass"), ("studio", "Ciemny") })
+        {
+            if (S.Theme == theme) continue;
+            var th = theme;
+            list.Add(new(L.F("Motyw: {0}", L.T(title)), set, () => { S.Theme = th; SettingsStore.Save(S); App.Instance.Restart(); }, Hint: L.T("uruchomi TaskWall ponownie"), Id: "theme-" + th));
+        }
+        list.Add(new(S.Animations ? L.T("Wyłącz animacje") : L.T("Włącz animacje"), set, () => { S.Animations = !S.Animations; App.Instance.ApplySettings(); }, Id: "animations"));
+        list.Add(new(S.BarCaptions ? L.T("Ukryj podpisy ikon paska") : L.T("Pokaż podpisy ikon paska"), set, () => { S.BarCaptions = !S.BarCaptions; App.Instance.ApplySettings(); }, Id: "captions"));
+
+        var help = L.T("Pomoc");
+        list.Add(new(L.T("Skróty i pomoc"), help, HelpWindow.ShowHelp, "F1", Id: "help"));
+        list.Add(new(L.T("Pokaż skróty klawiszowe"), help, () => ShowHints(sticky: true), Hint: L.T("albo przytrzymaj Ctrl"), Id: "hints"));
+        if (!IsSecond) list.Add(new(L.T("Pokaż przewodnik"), help, () => ShowWelcome(), Id: "welcome"));
         return list;
     }
 }

@@ -70,6 +70,7 @@ public partial class BoardWindow
         layer.Children.Add(_layerName);
         LayerButton.Content = layer;
         UpdateSyncIcon();
+        InitDiscoverability(); // once: the shortcut hints, the top bar for the keyboard, the first-run guide
     }
 
     DateTime _spinSince;
@@ -1330,6 +1331,8 @@ public partial class BoardWindow
         Add(L.T("Cofnij  (Ctrl+Z)"), Undo, Store.CanUndo);
         Add(L.T("Wyczyść zrobione → archiwum"), () => ClearDone_Click(this, new RoutedEventArgs()), _view is not (ViewMode.Year or ViewMode.Timeline or ViewMode.Report));
         Add(L.T("Komendy i skróty…  (F1, Ctrl+/)"), HelpWindow.ShowHelp);
+        Add(L.T("Paleta komend…  (Ctrl+K)"), OpenPalette);
+        if (!IsSecond) Add(L.T("Pokaż przewodnik"), ShowWelcome);
         menu.Items.Add(new Separator());
         if (S.AccountFor(S.Layer).Notion.Configured)
             Add(L.T("Synchronizuj Notion teraz"), async () => { var r = await NotionSync.Run(S.Layer); SyncText.Text = r.Error ?? L.F("Notion: nowe {0}, zmienione {1}", r.Added, r.Updated); _syncFlash.Stop(); _syncFlash.Start(); });

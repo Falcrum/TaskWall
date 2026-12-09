@@ -284,6 +284,7 @@ static class Dev
             Check("iCal: BYSETPOS=-1 (last working day) + VALARM ignored",
                 lw.Count == 3 && lw.All(e => e.Title == "Raport") && lw[1].Start.Date == new DateTime(2026, 11, 30) && lw[2].Start.Date == new DateTime(2026, 12, 31));
             Check("hours: 1:30", NotionImport.ParseHours("1:30") == 1.5);
+            foreach (var (pname, pok) in PaletteSearch.SelfTest()) Check(pname, pok); // the command palette's matching
 
             // smart add (Wednesday 7 Oct 2026 as "today")
             var wed = new DateTime(2026, 10, 7);
