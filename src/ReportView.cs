@@ -139,9 +139,15 @@ public sealed class ReportView : Grid
             s.Children.Add(Label(label, 11, "FgFaint"));
             stats.Children.Add(s);
         }
-        // "0 z 30": the whole period's tasks, also those planned for days still to come; nothing done yet gets a calm wording
-        Stat(L.F("{0} z {1}", r.Done, r.Tasks), r.Done == 0 && r.Tasks > 0 ? L.T("jeszcze nic nie odhaczono") : L.T("zadań zrobionych"), accent: r.Done > 0);
-        Stat(BoardWindow.Hours(r.DoneHours), L.F("z {0} zaplanowanych", BoardWindow.Hours(r.Hours)));
+        // the current period counts "to today": days still to come would only inflate "0 z 30"; backlog / undated tasks are not in the days at all
+        bool toToday = DateTime.Today >= r.From.Date && DateTime.Today < r.To.Date;
+        var counted = toToday ? r.Days.Where(d => d.Date.Date <= DateTime.Today).ToList() : r.Days;
+        int cTasks = counted.Sum(d => d.Tasks), cDone = counted.Sum(d => d.Done);
+        double cHours = counted.Sum(d => d.Hours), cDoneHours = counted.Sum(d => d.DoneHours);
+        string until = toToday ? " " + L.T("(do dziś)") : "";
+        // nothing done yet gets a calm wording
+        Stat(L.F("{0} z {1}", cDone, cTasks), (cDone == 0 && cTasks > 0 ? L.T("jeszcze nic nie odhaczono") : L.T("zadań zrobionych")) + until, accent: cDone > 0);
+        Stat(BoardWindow.Hours(cDoneHours), L.F("z {0} zaplanowanych", BoardWindow.Hours(cHours)) + until);
         Stat(BoardWindow.Hours(r.Meetings), L.T("spotkań"));
         if (r.Overtime > 0) Stat(BoardWindow.Hours(Math.Round(r.Overtime, 2)), L.T("nadgodzin"));
         if (r.Afk > 0) Stat(BoardWindow.Hours(Math.Round(r.Afk, 2)), L.T("przerw (AFK, lunch, prywatne)"));

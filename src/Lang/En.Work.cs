@@ -107,6 +107,7 @@ static partial class L
         // report
         ("{0} z {1}", "{0} of {1}"),
         ("jeszcze nic nie odhaczono", "nothing ticked off yet"),
+        ("(do dziś)", "(up to today)"),
         ("DŁUGO W JEDNYM STANIE – {0}+ DNI ({1})", "LONG IN ONE STATE – {0}+ DAYS ({1})"),
     };
 
