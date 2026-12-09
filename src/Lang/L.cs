@@ -36,7 +36,7 @@ static partial class L
         {
             if (_dict != null) return _dict;
             var d = new Dictionary<string, string>(StringComparer.Ordinal);
-            foreach (var table in new[] { Board, Features, Settings, Dialogs, Common })
+            foreach (var table in new[] { Board, Features, Settings, Dialogs, Common, WorkMotion, WorkBoard, WorkNotes, WorkCommands, WorkSettings, WorkSync, WorkBar })
                 foreach (var (pl, en) in table) d[pl] = en;
             return _dict = d;
         }
