@@ -27,7 +27,8 @@ public partial class BoardWindow
             materialized = true;
         }
         if (_drawerOpen && !S.DrawerLocked && IsInside(source, BacklogPanel)) SetDrawer(false); // make room for dropping on the days (unless pinned)
-        source.Opacity = 0.35;
+        LiftGhost(source); // the task lifted under the mouse
+        source.Opacity = 0.3; // where it was: a faint trace
         try
         {
             var result = DragDrop.DoDragDrop(source, new DataObject(DragFormat, t.Id), DragDropEffects.Move | DragDropEffects.Copy);
@@ -35,8 +36,10 @@ public partial class BoardWindow
         }
         finally
         {
+            DropGhost(source);
             source.Opacity = 1;
             HideDropLine();
+            _dragHeight = 0;
         }
     }
 
@@ -132,28 +135,28 @@ public partial class BoardWindow
         return rows.Count;
     }
 
+    /// <summary>
+    /// Where the dragged task will land, the rows open a gap as tall as the task (sliding apart); the gap it leaves closes
+    /// behind. (<see cref="_dropLine"/> is the gap; a rebuild forgets it.)
+    /// </summary>
     void ShowDropLine(StackPanel panel, int rowIndex)
     {
-        _dropLine ??= new Border { Height = 2, CornerRadius = new CornerRadius(1), Margin = new Thickness(0, 1, 4, 1), IsHitTestVisible = false };
-        _dropLine.Background = Res("AccentBrush");
+        if (_dropLine?.Parent == panel && _gapAt is { } g && ReferenceEquals(g.Panel, panel) && g.Row == rowIndex) return; // already there (no flicker)
+        HideDropLine();
+        _dropLine = NewGap();
+        _gapAt = (panel, rowIndex);
         var rows = TaskRows(panel);
         int at = rowIndex < rows.Count ? PanelIndex(panel, rows[rowIndex])
-               : rows.Count > 0 ? PanelIndex(panel, rows[^1]) + 1 : panel.Children.Count - 1;
-        if (_dropLine.Parent == panel)
-        {
-            int cur = panel.Children.IndexOf(_dropLine);
-            if (cur == at || cur == at - 1) return; // already there (avoid flicker)
-        }
-        if (_dropLine.Parent is Panel old) old.Children.Remove(_dropLine);
-        rows = TaskRows(panel);
-        at = rowIndex < rows.Count ? PanelIndex(panel, rows[rowIndex])
            : rows.Count > 0 ? PanelIndex(panel, rows[^1]) + 1 : Math.Max(0, panel.Children.Count - 1);
-        panel.Children.Insert(at, _dropLine);
+        panel.Children.Insert(Math.Min(at, panel.Children.Count), _dropLine);
+        OpenGap(_dropLine);
     }
 
     void HideDropLine()
     {
-        if (_dropLine?.Parent is Panel p) p.Children.Remove(_dropLine);
+        _gapAt = null;
+        if (_dropLine?.Parent is Panel) CloseGap(_dropLine);
+        _dropLine = null;
     }
 
     void OnDrop(string? day, StackPanel panel, DragEventArgs e)
@@ -237,7 +240,8 @@ public partial class BoardWindow
             t.Order = order;
             ApplyAutoPlan(t, from, t.Estimate);
             Store.Changed(t);
-            _justAdded = t.Id;
+            _justDropped = t.Id; // it settles into its place
+            Dispatcher.BeginInvoke(() => _justDropped = null, DispatcherPriority.ContextIdle); // not on screen (folded, another period): never later
         }
         if (day != null && (copy || dayBefore != day)) WarnIfFull(day);
         Dispatcher.BeginInvoke(Rebuild); // let DoDragDrop unwind before replacing the visuals

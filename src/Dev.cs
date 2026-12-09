@@ -1111,6 +1111,36 @@ static class Dev
                 && NotionImport.ParseHours("1h 30m") == 1.5 && NotionImport.ParseHours("2h") == 2 && NotionImport.ParseHours("") == null);
             var tags = TaskItem.Tags("[ART][Ogrywki] Covert Camp - test", out var rest);
             Check("tags parsed", tags.Count == 2 && tags[0] == "ART" && tags[1] == "OGRYWKI" && rest == "Covert Camp - test");
+
+            // the board's rows: a task's hours go to its second line, a meeting's stay in front; review / tests wait for others
+            var timed = new TaskItem { Text = "Raport", Time = "14:00", End = "16:00" };
+            var meetingTask = new TaskItem { Text = "[Meeting] Sprint", Time = "10:00" };
+            Check("row hours: a task's on the second line, a meeting's in front, none without",
+                BoardWindow.TimeRange(timed) == "14:00–16:00" && !BoardWindow.TimeInFirstLine(timed)
+                && BoardWindow.TimeRange(meetingTask) == "10:00" && BoardWindow.TimeInFirstLine(meetingTask)
+                && BoardWindow.TimeRange(new TaskItem { Text = "x" }) == null && !BoardWindow.TimeInFirstLine(new TaskItem { Text = "[Meeting] x" }),
+                $"{BoardWindow.TimeRange(timed)} {BoardWindow.TimeInFirstLine(timed)} {BoardWindow.TimeInFirstLine(meetingTask)}");
+            Check("waiting for others: review and tests, not held, done or in progress",
+                BoardWindow.WaitsOnOthers(new TaskItem { Started = true, Review = true }) && BoardWindow.WaitsOnOthers(new TaskItem { Started = true, Testing = true })
+                && !BoardWindow.WaitsOnOthers(new TaskItem { Started = true, Review = true, Hold = true }) && !BoardWindow.WaitsOnOthers(new TaskItem { Done = true, Review = true })
+                && !BoardWindow.WaitsOnOthers(new TaskItem { Started = true }));
+            // progress: done this week and the streak (Wed 7 Oct 2026; Tue, Mon (archived) and Fri (by its history) done,
+            // Thu 1 Oct nothing; the weekend doesn't break it; today counts once something is done on it)
+            var wed7 = new DateTime(2026, 10, 7);
+            bool IsWd(DateTime d) => d.DayOfWeek is not (DayOfWeek.Saturday or DayOfWeek.Sunday);
+            var done3 = new System.Collections.Generic.List<TaskItem>
+            {
+                new() { Day = "2026-10-06", Done = true }, new() { Day = "2026-10-05", Done = true, Archived = true },
+                new() { Day = "2026-10-07", WorkedDays = new() { "2026-10-02" }, DayStates = new() { ["2026-10-02"] = "done" } },
+                new() { Day = "2026-10-07" }, new() { Day = "2026-10-08", Done = true }, new() { Day = "2026-09-30", Done = true },
+            };
+            int streakBefore = BoardWindow.DoneStreak(BoardWindow.DoneDays(done3), wed7, IsWd), weekBefore = BoardWindow.DoneInWeek(done3, wed7);
+            done3.Add(new TaskItem { Day = "2026-10-07", Done = true });
+            int streakAfter = BoardWindow.DoneStreak(BoardWindow.DoneDays(done3), wed7, IsWd), weekAfter = BoardWindow.DoneInWeek(done3, wed7);
+            Check("progress: done this week (Monday to today) and days in a row with something done",
+                streakBefore == 3 && weekBefore == 2 && streakAfter == 4 && weekAfter == 3
+                && BoardWindow.DoneStreak(new System.Collections.Generic.HashSet<string>(), wed7, IsWd) == 0,
+                $"{streakBefore} {weekBefore} {streakAfter} {weekAfter}");
         }
         catch (Exception ex) { log.Add("FAIL  exception: " + ex); }
         finally { try { Directory.Delete(dir, true); } catch { } }

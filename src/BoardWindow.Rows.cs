@@ -44,7 +44,13 @@ public partial class BoardWindow
             // three states: not started → in progress → done → not started (Shift: straight to done)
             SetState(t, NextState(t, Keyboard.Modifiers.HasFlag(ModifierKeys.Shift))), gap: compact ? 5 : 7);
         grid.Children.Add(circle);
-        if (_justToggled == t.Id) Anim.FillUp(circle); // the new state fills in
+        // done (or not done again) since the row was last shown – a click, the undo, the other computer: it settles into
+        // its new look below; any other new state fills in
+        bool? wasDone = inBacklog ? null : _shownDone.TryGetValue(t.Id, out var wd) ? wd
+            : t.RuleId != null && _shownDone.TryGetValue($"v:{t.RuleId}:{t.RuleDay}", out var wv) ? wv : null; // a series' occurrence ticked for the first time
+        if (!inBacklog) _shownDone[t.Id] = t.Done;
+        bool doneChanged = wasDone is { } w0 && w0 != t.Done;
+        if (_justToggled == t.Id && !doneChanged) Anim.FillUp(circle);
         // the project: a thin bar in its colour on the right edge
         if (TaskMarks.Right(t) is { } proj) { Grid.SetColumn(proj, 4); Grid.SetRowSpan(proj, 2); proj.Margin = new Thickness(3, 1, 0, 1); grid.Children.Add(proj); }
 
@@ -61,13 +67,20 @@ public partial class BoardWindow
         // a quiet card like the meetings' and alarms': the colour of its category (or project), else the theme's ink
         var (cardBg, cardHover) = RowCard(tags.Count > 0 ? TagColor(tags[0]) : TaskMarks.ProjectColor(t), t.Done);
         Anim.HoverBackground(wrapper, cardBg, cardHover);
-        if (t.Time != null) // planned hours ("14-16" typed with the task) – part of what the task says, so in front
-            text.Inlines.Add(new Run((t.End != null ? $"{t.Time}–{t.End}" : t.Time) + "  ") { FontWeight = FontWeights.SemiBold, Foreground = Res("FgDim") });
+        // planned hours ("14-16" typed with the task): a meeting's in front of its name (its time is what it is about)
+        if (TimeInFirstLine(t))
+            text.Inlines.Add(new Run(TimeRange(t) + "  ") { FontWeight = FontWeights.SemiBold, Foreground = Res("FgDim") });
         // only the status circle before the name; the day of a multi-day task, the project and the categories go to a
         // small second line under it, so every name starts at the same place
         var meta = new WrapPanel { Margin = new Thickness(0, 1, 0, 0) };
         double mfs = Math.Max(8, fs - 3.5);
         if (oneLine) { meta.Height = MetaHeight(fs); meta.ClipToBounds = true; } // a multi-day lane: the same height as its other days' rows
+        if (!TimeInFirstLine(t) && TimeRange(t) is { } hours) // any other task: its hours first on the second line, which unfolds under the mouse
+            meta.Children.Add(new TextBlock
+            {
+                Text = hours, FontSize = mfs + 0.5, FontWeight = FontWeights.SemiBold, Foreground = Res("FgDim"),
+                Margin = new Thickness(0, 0, 6, 0), VerticalAlignment = VerticalAlignment.Center, ToolTip = L.T("Planowane godziny"),
+            });
         foreach (var tag in tags) meta.Children.Add(TagChip(tag, mfs));
         if (t.IsTracking || t.TrackedMinutes > 0) // the work timer: "⏱ 1h 05m", live while it runs
         {
@@ -79,26 +92,26 @@ public partial class BoardWindow
             if (t.IsTracking) _trackLabels.Add((tl, Show));
             meta.Children.Add(tl);
         }
-        if (span is { } sp) // a multi-day task on its current day: "↷ 3/3"
+        if (span is { } sp) // a multi-day task on its current day: "↷ 3/3" – a plain fact, quiet
             meta.Children.Add(new TextBlock
             {
-                Text = $"↷ {sp.Index}/{sp.Total}", FontSize = mfs + 0.5, FontWeight = FontWeights.SemiBold, Foreground = Res("AccentBrush"),
+                Text = $"↷ {sp.Index}/{sp.Total}", FontSize = mfs + 0.5, Foreground = Res("FgFaint"),
                 Margin = new Thickness(0, 0, 6, 0), VerticalAlignment = VerticalAlignment.Center, ToolTip = L.F("Zadanie wielodniowe: dzień {0} z {1}", sp.Index, sp.Total),
             });
-        if (!inBacklog && Insights.DaysInState(t) is var stuck && stuck >= Insights.StuckDays) // e.g. "⚠ 4 dni w review"
+        // how long it has been in its state: neutral and quiet, no warning – the board motivates, it doesn't scold
+        int inState = inBacklog ? 0 : Insights.DaysInState(t);
+        if (!inBacklog && WaitsOnOthers(t)) // review / tests: in other people's hands – a calm hourglass
+            meta.Children.Add(WaitingLabel(L.T("czeka na innych"), mfs,
+                L.F("{0} – czeka na innych", TaskMarks.StateName(t)) + (inState > 0 ? "\n" + L.F("W tym stanie od {0} dni roboczych", inState) : "")));
+        else if (inState >= Insights.StuckDays) // in progress for a while: just the count
             meta.Children.Add(new TextBlock
             {
-                Text = "⚠ " + L.F("{0} dni · {1}", stuck, TaskMarks.StateName(t)), FontSize = mfs + 0.5, FontWeight = FontWeights.SemiBold,
-                Foreground = Tx(TaskMarks.StateColor(t)), Margin = new Thickness(0, 0, 6, 0), VerticalAlignment = VerticalAlignment.Center,
-                ToolTip = L.F("Od {0} dni roboczych w tym samym stanie – utknęło?", stuck),
+                Text = L.F("{0} dni · {1}", inState, TaskMarks.StateName(t)), FontSize = mfs + 0.5, Foreground = Res("FgFaint"),
+                Margin = new Thickness(0, 0, 6, 0), VerticalAlignment = VerticalAlignment.Center, ToolTip = L.F("W tym stanie od {0} dni roboczych", inState),
             });
-        if (t.IsHold) // waiting on someone: "‖ hold · 3 dni" (on purpose – no warning)
-            meta.Children.Add(new TextBlock
-            {
-                Text = "‖ " + L.F("hold · {0} dni", Insights.DaysOnHold(t)), FontSize = mfs + 0.5, FontWeight = FontWeights.SemiBold,
-                Foreground = Tx(TaskMarks.HoldRed), Margin = new Thickness(0, 0, 6, 0), VerticalAlignment = VerticalAlignment.Center,
-                ToolTip = L.F("Wstrzymane – czeka na innych. Po wznowieniu (klik na pasku, H) wraca do: {0}", TaskMarks.StateName(t, t.WorkState)),
-            });
+        if (t.IsHold) // waiting on someone (on purpose): "‖ hold · czeka na innych", quiet
+            meta.Children.Add(WaitingLabel("hold · " + L.T("czeka na innych"), mfs,
+                L.F("Wstrzymane od {0} dni roboczych.", Insights.DaysOnHold(t)) + " " + L.F("Wstrzymane – czeka na innych. Po wznowieniu (klik na pasku, H) wraca do: {0}", TaskMarks.StateName(t, t.WorkState)), "‖"));
         if (t.Done) meta.Opacity = 0.55;
         var mainRun = new Run(tags.Count > 0 ? rest : t.Text);
         text.Inlines.Add(mainRun);
@@ -118,6 +131,11 @@ public partial class BoardWindow
         if (fold && t.IsTracking)
         {
             trackMark = new TextBlock { Text = "⏵", FontSize = Math.Max(9, fs - 2.5), Foreground = Res("AccentBrush"), FontWeight = FontWeights.Bold, Margin = new Thickness(6, 1, 0, 0), ToolTip = L.T("Licznik czasu pracy działa – zatrzymasz go w menu zadania") };
+            side.Children.Add(trackMark);
+        }
+        else if (fold && (WaitsOnOthers(t) || t.IsHold)) // folded: a quiet hourglass – in other people's hands
+        {
+            trackMark = new TextBlock { Text = t.IsHold ? "‖" : "⧗", FontFamily = new FontFamily("Segoe UI Symbol"), FontSize = Math.Max(8.5, fs - 3), Foreground = Res("FgFaint"), Margin = new Thickness(6, 1.5, 0, 0), ToolTip = L.T("czeka na innych") };
             side.Children.Add(trackMark);
         }
         if (t.Checklist is { Count: > 0 } cl)
@@ -145,6 +163,12 @@ public partial class BoardWindow
         {
             mainRun.TextDecorations = TextDecorations.Strikethrough; // only the words – not the category chips
             text.Opacity = 0.45;
+        }
+        if (doneChanged && Anim.On) // settles into its new look once it is on screen
+        {
+            var (fromBg, _) = RowCard(tags.Count > 0 ? TagColor(tags[0]) : TaskMarks.ProjectColor(t), !t.Done);
+            void Go(object? s, RoutedEventArgs e) { wrapper.Loaded -= Go; AnimateDone(circle, text, mainRun, wrapper, fromBg, cardBg, t.Done); }
+            wrapper.Loaded += Go;
         }
         content.Children.Add(text);
         if (meta.Children.Count > 0) content.Children.Add(meta);
@@ -254,7 +278,8 @@ public partial class BoardWindow
         };
         if (DevMenu && t.Day == DayKey(DateTime.Today) && !t.Done && wrapper.IsLoaded == false)
             DevOpenMenu = () => { var m = BuildMenu(t, content, text, wrapper); m.PlacementTarget = wrapper; m.IsOpen = true; };
-        if (_justAdded == t.Id) Anim.Enter(wrapper, 0, -6, 240);
+        if (_justDropped == t.Id) { _justDropped = null; Settle(wrapper); } // dropped: it comes down into its place
+        else if (_justAdded == t.Id) Anim.Enter(wrapper, 0, -6, 240);
         if (_flashId == t.Id) Flash(wrapper);
         return wrapper;
     }
@@ -368,19 +393,39 @@ public partial class BoardWindow
             row.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
             row.ColumnDefinitions.Add(new ColumnDefinition());
             row.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+            // just ticked (or unticked): the box springs, its tick is drawn, the words are crossed out from the left
+            bool just = _justChecked is { } jc && jc.Task == t.Id && jc.Index == index;
+            if (just) _justChecked = null;
             var box = new Border
             {
                 Width = 11, Height = 11, CornerRadius = new CornerRadius(3), BorderThickness = new Thickness(1.2), Cursor = Cursors.Hand,
                 BorderBrush = item.Done ? Res("AccentBrush") : B(Th.Ink(0x88)),
                 Background = item.Done ? Res("AccentBrush") : Brushes.Transparent, Margin = new Thickness(1, 2, 7, 0), VerticalAlignment = VerticalAlignment.Top,
+                Child = item.Done ? CheckTick(just) : null,
             };
-            var label = new TextBlock { Text = item.Text, TextWrapping = TextWrapping.Wrap, FontSize = Math.Max(9.5, fs - 1.5), Foreground = Res("FgDim"), Cursor = Cursors.Hand };
-            if (item.Done) { label.TextDecorations = TextDecorations.Strikethrough; label.Opacity = 0.6; }
+            if (just) Spring(box, item.Done ? 0.6 : 0.8, 380);
+            var label = new TextBlock { TextWrapping = TextWrapping.Wrap, FontSize = Math.Max(9.5, fs - 1.5), Foreground = Res("FgDim"), Cursor = Cursors.Hand };
+            var labelRun = new Run(item.Text);
+            label.Inlines.Add(labelRun);
+            if (item.Done) { labelRun.TextDecorations = TextDecorations.Strikethrough; label.Opacity = 0.6; }
+            if (just && Anim.On)
+            {
+                bool on = item.Done;
+                void Sweep(object? s, RoutedEventArgs e) { label.Loaded -= Sweep; StrikeSweep(label, labelRun, on, 240, on ? 60 : 0); }
+                label.Loaded += Sweep;
+                label.BeginAnimation(UIElement.OpacityProperty, new DoubleAnimation(on ? 1 : 0.6, on ? 0.6 : 1, TimeSpan.FromMilliseconds(260)) { BeginTime = TimeSpan.FromMilliseconds(on ? 80 : 0) });
+            }
             Grid.SetColumn(label, 1);
             var del = new Button { Style = (Style)FindResource("IconButton"), Content = "", FontSize = 7, Padding = new Thickness(3, 2, 3, 2), Visibility = Visibility.Hidden, ToolTip = L.T("Usuń podzadanie") };
             Grid.SetColumn(del, 2);
             del.Click += (_, _) => Edit(l => l.RemoveAt(index));
-            MouseButtonEventHandler toggle = (_, e) => { e.Handled = true; Edit(l => l[index].Done = !l[index].Done); };
+            MouseButtonEventHandler toggle = (_, e) =>
+            {
+                e.Handled = true;
+                _justChecked = (t.IsVirtual ? $"r:{t.RuleId}:{t.RuleDay}" : t.Id, index); // a series' occurrence: the id it gets when materialized
+                Edit(l => l[index].Done = !l[index].Done);
+                _justChecked = null; // shown (or not on screen): never later
+            };
             box.MouseLeftButtonDown += toggle;
             label.MouseLeftButtonDown += toggle;
             row.MouseEnter += (_, _) => del.Visibility = Visibility.Visible;
