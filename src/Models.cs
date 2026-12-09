@@ -116,6 +116,89 @@ public sealed class TaskItem
         return true;
     }
 
+    /// <summary>The six states as their flags: "todo", "started", "review", "tests", "done"; "hold" keeps the state under it.</summary>
+    public void ApplyState(string state)
+    {
+        if (state == "hold") { Hold = true; return; }
+        Hold = null;
+        Done = state == "done";
+        if (!Done) Started = state is "started" or "review" or "tests" ? true : null;
+        Review = state == "review" ? true : null;
+        Testing = state == "tests" ? true : null;
+    }
+
+    /// <summary>
+    /// Puts the history right: the task has had <paramref name="state"/> since the day <paramref name="from"/> (e.g. it went
+    /// to review yesterday and nobody clicked it then). A work state or hold: every working day from then up to its current
+    /// day is in its history with that state (days before it was on the board join it, like "Rozpoczęte…"). To do: no work
+    /// from that day on – those days leave its history. Done: finished that day – the task goes back to it and the days
+    /// after it leave the history. A day on or after its current day is a plain change of its state.
+    /// </summary>
+    public void SetStateSince(string from, string state, string today, Func<DateTime, bool> workday)
+    {
+        if (Day == null || string.CompareOrdinal(from, Day) >= 0 || string.CompareOrdinal(from, today) > 0)
+        {
+            ApplyState(state);
+            NoteState(today);
+            return;
+        }
+        bool After(string k) => string.CompareOrdinal(k, from) >= 0;
+        if (state is "done" or "todo")
+        {
+            // no work from that day on: its later days are no longer in the history
+            WorkedDays?.RemoveAll(After);
+            if (DayStates != null) foreach (var k in DayStates.Keys.Where(After).ToList()) DayStates.Remove(k);
+            if (state == "done")
+            {
+                // finished that day: the task is on it (its hours were the plan of another day)
+                if (Day != from) { Time = null; End = null; }
+                Day = from;
+                PlanEnd = null;
+            }
+            ApplyState(state);
+        }
+        else
+        {
+            ApplyState(state);
+            WorkedDays ??= new();
+            DayStates ??= new();
+            // up to its current day (a task planned ahead: up to yesterday – the days to come haven't happened yet)
+            string end = string.CompareOrdinal(Day, today) <= 0 ? Day : today;
+            var start = Days.Parse(from) ?? DateTime.Today;
+            for (var d = start; string.CompareOrdinal(Days.Key(d), end) < 0 && (d - start).TotalDays <= 366; d = d.AddDays(1))
+            {
+                var k = Days.Key(d);
+                if (!workday(d) && !WorkedDays.Contains(k)) continue; // a day off stays off (unless worked on)
+                if (!WorkedDays.Contains(k)) WorkedDays.Add(k);
+                DayStates[k] = state;
+            }
+            WorkedDays.Sort(StringComparer.Ordinal);
+        }
+        NoteState(today);
+        if (WorkedDays is { Count: 0 }) WorkedDays = null;
+        if (DayStates is { Count: 0 }) DayStates = null;
+    }
+
+    /// <summary>
+    /// The state of one earlier day of the task (its history), e.g. review on Tuesday only. To do = not worked on that day
+    /// (it leaves the history); done = finished that day (see <see cref="SetStateSince"/>). Its current day: its state.
+    /// </summary>
+    public void SetDayState(string day, string state, string today)
+    {
+        if (Day == null || string.CompareOrdinal(day, Day) >= 0 || state == "done") { SetStateSince(day, state, today, _ => true); return; }
+        if (state == "todo")
+        {
+            WorkedDays?.Remove(day);
+            DayStates?.Remove(day);
+            if (WorkedDays is { Count: 0 }) WorkedDays = null;
+            if (DayStates is { Count: 0 }) DayStates = null;
+            return;
+        }
+        WorkedDays ??= new();
+        if (!WorkedDays.Contains(day)) { WorkedDays.Add(day); WorkedDays.Sort(StringComparer.Ordinal); }
+        (DayStates ??= new())[day] = state;
+    }
+
     /// <summary>Recurring series this task came from, and the occurrence day it replaces.</summary>
     public string? RuleId { get; set; }
     public string? RuleDay { get; set; }

@@ -656,6 +656,50 @@ static class Dev
             hist.Stretch(new DateTime(2026, 10, 22), Wd);
             Check("history: in progress stays on its days, review from the day it became review on",
                 hist.DayStates!["2026-10-19"] == "started" && hist.DayStates["2026-10-20"] == "review" && hist.DayStates["2026-10-21"] == "review" && hist.Day == "2026-10-22");
+            // a click forgotten yesterday: in progress Mon–Wed (Thursday today), it went to review on Wednesday
+            var mr = new TaskItem { Text = "mr", Day = "2026-10-22", Started = true, WorkedDays = new() { "2026-10-19", "2026-10-20", "2026-10-21" },
+                DayStates = new() { ["2026-10-19"] = "started", ["2026-10-20"] = "started", ["2026-10-21"] = "started" } };
+            mr.SetStateSince("2026-10-21", "review", "2026-10-22", Wd);
+            Check("past state: 'review since yesterday' rewrites the history from that day on (earlier days kept), the task is in review now",
+                mr.State == "review" && mr.DayStates!["2026-10-19"] == "started" && mr.DayStates["2026-10-20"] == "started" && mr.DayStates["2026-10-21"] == "review"
+                && mr.DayStates["2026-10-22"] == "review" && Insights.History(mr).Select(h => h.State).SequenceEqual(new[] { "started", "started", "review", "review" })
+                && Insights.DaysInState(mr) == 2,
+                string.Join(",", mr.DayStates ?? new()));
+            // started on Friday without a click: the days since join the history (the weekend stays off), like "Rozpoczęte…"
+            var late = new TaskItem { Text = "late", Day = "2026-10-21" };
+            late.SetStateSince("2026-10-16", "started", "2026-10-21", Wd);
+            Check("past state: 'in progress since Friday' adds the workdays from then to its history (weekend skipped)",
+                late.IsStarted && late.WorkedDays!.SequenceEqual(new[] { "2026-10-16", "2026-10-19", "2026-10-20" })
+                && late.DayStates!.Where(kv => kv.Key != "2026-10-21").All(kv => kv.Value == "started"),
+                string.Join(",", late.WorkedDays ?? new()));
+            // finished on Tuesday, ticked only on Thursday: the task goes back to Tuesday, done; Wednesday leaves its history
+            var fin = new TaskItem { Text = "fin", Day = "2026-10-22", Started = true, Review = true, Time = "10:00", WorkedDays = new() { "2026-10-19", "2026-10-20", "2026-10-21" },
+                DayStates = new() { ["2026-10-19"] = "started", ["2026-10-20"] = "review", ["2026-10-21"] = "review" } };
+            fin.SetStateSince("2026-10-20", "done", "2026-10-22", Wd);
+            Check("past state: 'done since Tuesday' puts the task on Tuesday, done, with only Monday before it",
+                fin.Done && fin.Day == "2026-10-20" && fin.Time == null && fin.WorkedDays!.SequenceEqual(new[] { "2026-10-19" })
+                && !fin.DayStates!.ContainsKey("2026-10-21") && Insights.History(fin).Count == 2,
+                $"{fin.Day} {string.Join(",", fin.WorkedDays ?? new())}");
+            // one earlier day only: Tuesday was tests, the rest stays; "Bez pracy" takes a day out of the history
+            var one = new TaskItem { Text = "one", Day = "2026-10-22", Started = true, WorkedDays = new() { "2026-10-19", "2026-10-20", "2026-10-21" },
+                DayStates = new() { ["2026-10-19"] = "started", ["2026-10-20"] = "started", ["2026-10-21"] = "started" } };
+            one.SetDayState("2026-10-20", "tests", "2026-10-22");
+            one.SetDayState("2026-10-19", "todo", "2026-10-22");
+            Check("past state: one earlier day set alone (tests on Tuesday), another taken out of the history; the task's own state unchanged",
+                one.State == "started" && one.DayStates!["2026-10-20"] == "tests" && one.DayStates["2026-10-21"] == "started"
+                && one.WorkedDays!.SequenceEqual(new[] { "2026-10-20", "2026-10-21" }) && !one.DayStates.ContainsKey("2026-10-19"));
+            // undo: the whole correction is one step
+            var undoStore = new BoardStore("work");
+            var ut = new TaskItem { Text = "u", Day = DateTime.Today.ToString("yyyy-MM-dd"), Started = true };
+            undoStore.Add(ut);
+            undoStore.Checkpoint();
+            ut.SetStateSince(DateTime.Today.AddDays(-1).ToString("yyyy-MM-dd"), "review", DateTime.Today.ToString("yyyy-MM-dd"), _ => true);
+            undoStore.Changed(ut);
+            undoStore.Undo();
+            var undone = undoStore.Find(ut.Id);
+            Check("past state: Ctrl+Z puts the task and its history back as they were",
+                undone != null && undone.State == "started" && undone.WorkedDays == null && undone.DayStates is null or { Count: 0 },
+                $"{undone?.State} {string.Join(",", undone?.WorkedDays ?? new())}");
             var night = new Alarm { Kind = "meeting", Day = "2026-10-21", Time = "23:00", End = "02:00" };
             Check("meetings over midnight end the next day (23:00–02:00 = 3 h)", night.Hours == 3 && night.EndAt(new DateTime(2026, 10, 21)) == new DateTime(2026, 10, 22, 2, 0, 0));
 

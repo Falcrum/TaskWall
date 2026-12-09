@@ -24,9 +24,10 @@ public partial class BoardWindow
             Tag = t,
             CornerRadius = new CornerRadius(6),
             Padding = new Thickness(4, compact ? 1 : 3, 1, compact ? 1 : 3),
-            Margin = new Thickness(-4 + depth * (compact ? 12 : 18), 0, 0, compact ? 0 : 1), // Notion sub-items indented under their main task
+            Margin = new Thickness(-4 + depth * (compact ? 12 : 18), 0, 0, compact ? 1 : 2), // Notion sub-items indented under their main task
         };
-        Anim.HoverBackground(wrapper, Colors.Transparent, Th.Ink(0x16));
+        // the week views: one line (state, name, estimate); the details unfold under the mouse
+        bool fold = !inBacklog;
         var grid = new Grid();
         grid.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
         grid.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto }); // the open checklist: full width under the row
@@ -49,12 +50,17 @@ public partial class BoardWindow
 
         // text with tag chips (+ notion meta in backlog)
         var content = new StackPanel();
-        Grid.SetColumn(content, 1);
+        // the content in a clip of its own: its height is what animates when the row unfolds
+        var clip = new Border { Child = content, ClipToBounds = true };
+        Grid.SetColumn(clip, 1);
         // in a multi-day lane: one line (the lanes stay compact and aligned); the full text is in the tool tip
         bool oneLine = span != null || inLane; // a lane, or a task moved up into a free lane
         var text = new TextBlock { TextWrapping = oneLine ? TextWrapping.NoWrap : TextWrapping.Wrap, TextTrimming = TextTrimming.CharacterEllipsis, Foreground = Res("Fg"), FontSize = fs };
         if (oneLine) text.ToolTip = t.Text;
         var tags = TaskItem.Tags(t.Text, out var rest);
+        // a quiet card like the meetings' and alarms': the colour of its category (or project), else the theme's ink
+        var (cardBg, cardHover) = RowCard(tags.Count > 0 ? TagColor(tags[0]) : TaskMarks.ProjectColor(t), t.Done);
+        Anim.HoverBackground(wrapper, cardBg, cardHover);
         if (t.Time != null) // planned hours ("14-16" typed with the task) – part of what the task says, so in front
             text.Inlines.Add(new Run((t.End != null ? $"{t.Time}–{t.End}" : t.Time) + "  ") { FontWeight = FontWeights.SemiBold, Foreground = Res("FgDim") });
         // only the status circle before the name; the day of a multi-day task, the project and the categories go to a
@@ -108,6 +114,12 @@ public partial class BoardWindow
             text.ToolTip = (text.ToolTip is string s0 ? s0 + "\n" : "") + L.T("Seria: ") + rule.Summary;
         var side = new StackPanel { Orientation = Orientation.Horizontal, VerticalAlignment = VerticalAlignment.Top };
         Grid.SetColumn(side, 2);
+        TextBlock? trackMark = null; // folded: a running timer still shows, as a small mark by the estimate
+        if (fold && t.IsTracking)
+        {
+            trackMark = new TextBlock { Text = "⏵", FontSize = Math.Max(9, fs - 2.5), Foreground = Res("AccentBrush"), FontWeight = FontWeights.Bold, Margin = new Thickness(6, 1, 0, 0), ToolTip = L.T("Licznik czasu pracy działa – zatrzymasz go w menu zadania") };
+            side.Children.Add(trackMark);
+        }
         if (t.Checklist is { Count: > 0 } cl)
         {
             int cd = cl.Count(x => x.Done);
@@ -162,7 +174,20 @@ public partial class BoardWindow
                 meta.Children.Add(new TextBlock { Text = t.Status, FontSize = 10.5, Foreground = Res("FgFaint"), VerticalAlignment = VerticalAlignment.Center, Margin = new Thickness(2, 0, 0, 0) });
             if (!content.Children.Contains(meta)) content.Children.Add(meta);
         }
-        grid.Children.Add(content);
+        grid.Children.Add(clip);
+        if (fold)
+        {
+            // folded: the name on one line, the second line (categories, timer, days in a state…) out of sight
+            void Layout(bool open)
+            {
+                text.TextWrapping = open && !oneLine ? TextWrapping.Wrap : TextWrapping.NoWrap;
+                meta.Visibility = open ? Visibility.Visible : Visibility.Collapsed;
+                if (trackMark != null) trackMark.Visibility = open ? Visibility.Collapsed : Visibility.Visible;
+            }
+            Layout(false);
+            // an open editor in the row (inline edit): it stays as it is until the edit ends
+            UnfoldOnHover(wrapper, clip, Layout, () => content.Children.OfType<TextBox>().Any());
+        }
 
         if (t.Estimate is > 0)
         {
@@ -242,6 +267,70 @@ public partial class BoardWindow
     (TaskItem Task, StackPanel Content, TextBlock Text, FrameworkElement Row)? _hover;
     /// <summary>Height of the small second line of a task row (fixed in multi-day lanes, so they line up across days).</summary>
     static double MetaHeight(double fs) => Math.Ceiling(Math.Max(8, fs - 3.5) * 1.45 + 4);
+
+    /// <summary>
+    /// A task row's card, like a meeting's: its category's (or project's) colour faintly, without one the theme's ink; a
+    /// little stronger under the mouse, fainter for a done task. The same alphas on the glass, the dark and the light theme
+    /// (ink is graphite on the light one), a touch more on the light one, where pale tints fade into white.
+    /// </summary>
+    static (Color Normal, Color Hover) RowCard(Color? tint, bool done)
+    {
+        double k = done ? 0.55 : 1;
+        byte a = (byte)((Th.Light ? 0x20 : 0x17) * k), h = (byte)((Th.Light ? 0x36 : 0x2C) * k);
+        return tint is { } c ? (A(c, a), A(c, h)) : (Th.Ink((byte)(a * 0.7)), Th.Ink((byte)(h * 0.8)));
+    }
+
+    /// <summary>
+    /// A one-line row that unfolds under the mouse: after a short rest on it (so a pass over the list doesn't ripple), its
+    /// height grows smoothly to the full row and the rows under it slide down; it folds back when the mouse leaves.
+    /// <paramref name="layout"/> switches the row's content between folded (false) and unfolded (true); <paramref name="busy"/>:
+    /// something open in it (an inline editor) – then it doesn't fold.
+    /// </summary>
+    void UnfoldOnHover(Border row, Border clip, Action<bool> layout, Func<bool>? busy = null)
+    {
+        bool open = false;
+        void Set(bool to)
+        {
+            if (to == open || (!to && busy?.Invoke() == true)) return;
+            open = to;
+            if (!Anim.On || !clip.IsLoaded || clip.Child == null) { layout(to); return; }
+            double from = clip.ActualHeight;
+            layout(to);
+            clip.Child.Measure(new Size(Math.Max(0, clip.ActualWidth), double.PositiveInfinity));
+            double target = clip.Child.DesiredSize.Height;
+            if (!to) layout(true); // folding: the details stay while the row closes over them
+            if (Math.Abs(target - from) < 0.5) { if (!to) layout(false); return; } // nothing more to show
+            Anim.Resize(clip, from, target, 150, () => { if (!to) layout(false); });
+        }
+        row.MouseEnter += (_, _) => UnfoldSoon(row, () => Set(true));
+        row.MouseLeave += (_, _) => { if (_unfoldRow == row) { _unfoldTimer?.Stop(); _unfoldRow = null; } Set(false); };
+    }
+
+    DispatcherTimer? _unfoldTimer;
+    FrameworkElement? _unfoldRow;
+    Action? _unfoldGo;
+
+    /// <summary>Unfolds the row under the mouse once it has rested there a moment (one row at a time).</summary>
+    void UnfoldSoon(FrameworkElement row, Action go)
+    {
+        if (_unfoldTimer == null)
+        {
+            _unfoldTimer = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(110) };
+            _unfoldTimer.Tick += (_, _) =>
+            {
+                _unfoldTimer.Stop();
+                var (r, g) = (_unfoldRow, _unfoldGo);
+                _unfoldRow = null;
+                _unfoldGo = null;
+                if (r is { IsMouseOver: true }) g?.Invoke();
+            };
+        }
+        _unfoldRow = row;
+        _unfoldGo = go;
+        _unfoldTimer.Stop();
+        if (Anim.On) _unfoldTimer.Start();
+        else { _unfoldRow = null; _unfoldGo = null; go(); }
+    }
 
     /// <summary>Labels of running timers, refreshed every 20 s (cleared on each rebuild).</summary>
     readonly List<(FrameworkElement El, Action Show)> _trackLabels = new();
@@ -353,10 +442,13 @@ public partial class BoardWindow
         row.Loaded += (_, _) =>
         {
             row.BringIntoView();
-            var brush = new SolidColorBrush(Colors.Transparent); // its own (it is animated)
-            row.Background = brush;
+            // a row with a card of its own (an unfrozen brush, see RowCard): the pulse fades back into the card
+            if (row.Background is not SolidColorBrush { IsFrozen: false } brush) row.Background = brush = new SolidColorBrush(Colors.Transparent); // its own (it is animated)
             var accent = ((SolidColorBrush)Res("AccentBrush")).Color;
-            brush.BeginAnimation(SolidColorBrush.ColorProperty, new ColorAnimation(A(accent, 0x70), Colors.Transparent, TimeSpan.FromMilliseconds(1800)) { BeginTime = TimeSpan.FromMilliseconds(250) });
+            var normal = brush.Color;
+            var pulse = new ColorAnimation(A(accent, 0x70), normal, TimeSpan.FromMilliseconds(1800)) { BeginTime = TimeSpan.FromMilliseconds(250) };
+            pulse.Completed += (_, _) => brush.BeginAnimation(SolidColorBrush.ColorProperty, null); // the hover works on it again
+            brush.BeginAnimation(SolidColorBrush.ColorProperty, pulse);
         };
     }
 

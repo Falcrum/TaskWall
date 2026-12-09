@@ -641,6 +641,10 @@ public sealed class BoardStore
 
     // ---------- tasks in progress / in review carry on, day by day ----------
 
+    /// <summary>A day of work: a weekday that isn't a holiday or leave – or one with overtime (or own hours) set for it by hand.</summary>
+    public bool IsWorkday(DateTime d) =>
+        (d.DayOfWeek is not (DayOfWeek.Saturday or DayOfWeek.Sunday) && !DaysOff.Is(d)) || Overtime(Days.Key(d)).Count > 0 || HasOwnHours(Days.Key(d));
+
     /// <summary>
     /// Every task in progress or in review left on a past day goes on to today (its days since stay in its history,
     /// with their state). Run at start and at midnight. Returns how many moved.
@@ -649,8 +653,7 @@ public sealed class BoardStore
     {
         if (Offline != null) return 0; // a stale copy (the folder isn't there yet): again once it is
         var tk = Days.Key(today);
-        // a weekend, holiday or leave is a working day only when overtime (or own hours) was set for it by hand
-        bool Workday(DateTime d) => (d.DayOfWeek is not (DayOfWeek.Saturday or DayOfWeek.Sunday) && !DaysOff.Is(d)) || Overtime(Days.Key(d)).Count > 0 || HasOwnHours(Days.Key(d));
+        bool Workday(DateTime d) => IsWorkday(d);
         if (!Workday(today)) return BackFromDayOff(today, Workday); // nothing carries onto a day off
         double order = Data.Tasks.Where(t => t.Day == tk).Select(t => t.Order).DefaultIfEmpty(-1).Max();
         int n = 0;
