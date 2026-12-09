@@ -22,20 +22,20 @@
                     <ColumnDefinition Width="Auto"/>
                 </Grid.ColumnDefinitions>
                 <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
-                    <Button x:Name="PrevButton" Style="{StaticResource IconButton}" Content="&#xE76B;" Click="Prev_Click" ToolTip="Wstecz"/>
+                    <Button x:Name="PrevButton" AutomationProperties.Name="Wstecz" Style="{StaticResource IconButton}" Content="&#xE76B;" Click="Prev_Click" ToolTip="Wstecz"/>
                     <TextBlock x:Name="RangeText" VerticalAlignment="Center" Margin="6,0" FontSize="12"/>
-                    <Button x:Name="NextButton" Style="{StaticResource IconButton}" Content="&#xE76C;" Click="Next_Click" ToolTip="Dalej"/>
-                    <Button x:Name="TodayButton" Style="{StaticResource BarIcon}" Click="Today_Click" Margin="4,0,0,0" ToolTip="Dziś"/>
+                    <Button x:Name="NextButton" AutomationProperties.Name="Dalej" Style="{StaticResource IconButton}" Content="&#xE76C;" Click="Next_Click" ToolTip="Dalej"/>
+                    <Button x:Name="TodayButton" AutomationProperties.Name="Dziś" Style="{StaticResource BarIcon}" Click="Today_Click" Margin="4,0,0,0" ToolTip="Dziś"/>
                     <Border Width="1" Height="16" Margin="6,0" Background="{StaticResource Line}"/>
                     <Border x:Name="ViewSwitch" CornerRadius="8" Background="{StaticResource Hover}" Padding="2" VerticalAlignment="Center">
                         <StackPanel Orientation="Horizontal">
-                            <Button x:Name="DayViewButton" Style="{StaticResource BarIcon}" Click="DayView_Click" ToolTip="Dzień"/>
-                            <Button x:Name="OneWeekButton" Style="{StaticResource BarIcon}" Click="OneWeek_Click" ToolTip="1 tydzień"/>
-                            <Button x:Name="WeekViewButton" Style="{StaticResource BarIcon}" Click="WeekView_Click" ToolTip="2 tygodnie"/>
-                            <Button x:Name="MonthViewButton" Style="{StaticResource BarIcon}" Click="MonthView_Click" ToolTip="Miesiąc"/>
-                            <Button x:Name="YearButton" Style="{StaticResource BarIcon}" Click="Year_Click" ToolTip="Rok"/>
-                            <Button x:Name="TimelineButton" Style="{StaticResource BarIcon}" Click="Timeline_Click" ToolTip="Timeline (6)"/>
-                            <Button x:Name="ReportButton" Style="{StaticResource BarIcon}" Click="Report_Click" ToolTip="Raport (7)"/>
+                            <Button x:Name="DayViewButton" AutomationProperties.Name="Dzień" Style="{StaticResource BarIcon}" Click="DayView_Click" ToolTip="Dzień"/>
+                            <Button x:Name="OneWeekButton" AutomationProperties.Name="1 tydzień" Style="{StaticResource BarIcon}" Click="OneWeek_Click" ToolTip="1 tydzień"/>
+                            <Button x:Name="WeekViewButton" AutomationProperties.Name="2 tygodnie" Style="{StaticResource BarIcon}" Click="WeekView_Click" ToolTip="2 tygodnie"/>
+                            <Button x:Name="MonthViewButton" AutomationProperties.Name="Miesiąc" Style="{StaticResource BarIcon}" Click="MonthView_Click" ToolTip="Miesiąc"/>
+                            <Button x:Name="YearButton" AutomationProperties.Name="Rok" Style="{StaticResource BarIcon}" Click="Year_Click" ToolTip="Rok"/>
+                            <Button x:Name="TimelineButton" AutomationProperties.Name="Timeline" Style="{StaticResource BarIcon}" Click="Timeline_Click" ToolTip="Timeline (6)"/>
+                            <Button x:Name="ReportButton" AutomationProperties.Name="Raport" Style="{StaticResource BarIcon}" Click="Report_Click" ToolTip="Raport (7)"/>
                         </StackPanel>
                     </Border>
                     <Button x:Name="OverdueButton" Style="{StaticResource BarButton}" Click="Overdue_Click" Margin="8,0,0,0"
@@ -43,18 +43,18 @@
                     <TextBlock x:Name="SyncText" VerticalAlignment="Center" Margin="12,0,0,0" FontSize="11" Foreground="{StaticResource FgFaint}"/>
                 </StackPanel>
                 <StackPanel Grid.Column="2" Orientation="Horizontal" HorizontalAlignment="Right" VerticalAlignment="Center">
-                    <Button x:Name="SearchButton" Style="{StaticResource BarIcon}" Click="Search_Click" ToolTip="Szukaj wszędzie (Ctrl+F)"/>
-                    <Button x:Name="BacklogButton" Style="{StaticResource BarIcon}" Click="ToggleBacklog_Click" AllowDrop="True" ToolTip="Backlog"/>
-                    <Button x:Name="ArchiveButton" Style="{StaticResource BarIcon}" Click="ToggleArchive_Click" AllowDrop="True"
+                    <Button x:Name="SearchButton" AutomationProperties.Name="Szukaj wszędzie (Ctrl+F)" Style="{StaticResource BarIcon}" Click="Search_Click" ToolTip="Szukaj wszędzie (Ctrl+F)"/>
+                    <Button x:Name="BacklogButton" AutomationProperties.Name="Backlog" Style="{StaticResource BarIcon}" Click="ToggleBacklog_Click" AllowDrop="True" ToolTip="Backlog"/>
+                    <Button x:Name="ArchiveButton" AutomationProperties.Name="Archiwum" Style="{StaticResource BarIcon}" Click="ToggleArchive_Click" AllowDrop="True"
                             ToolTip="Zarchiwizowane zadania (upuść tu zadanie, żeby je zarchiwizować)"/>
                     <Border Width="1" Height="16" Margin="6,0" Background="{StaticResource Line}"/>
-                    <Button x:Name="SyncButton" Style="{StaticResource BarIcon}" Click="Sync_Click"/>
-                    <Button x:Name="AlarmButton" Style="{StaticResource BarIcon}" Click="Alarm_Click" ToolTip="Alarmy i spotkania"/>
-                    <Button x:Name="LayerButton" Style="{StaticResource BarIcon}" Click="Layer_Click" ToolTip="Warstwa (Ctrl+1 / Ctrl+2)"/>
-                    <Button x:Name="MoreButton" Style="{StaticResource IconButton}" Content="&#xE712;" Click="More_Click" ToolTip="Więcej" FontSize="16"/>
-                    <Button x:Name="SettingsButton" Style="{StaticResource IconButton}" Content="&#xE713;" Click="Settings_Click" ToolTip="Ustawienia" FontSize="16"/>
-                    <Button x:Name="MaxButton" Style="{StaticResource IconButton}" Click="Max_Click" ToolTip="Tablica na cały ekran (F11)"/>
-                    <Button x:Name="HideButton" Style="{StaticResource IconButton}" Content="&#xE921;" Click="Hide_Click" ToolTip="Ukryj tablicę (pokażesz ją ikoną w zasobniku albo skrótem)" FontSize="15"/>
+                    <Button x:Name="SyncButton" AutomationProperties.Name="Synchronizuj teraz" Style="{StaticResource BarIcon}" Click="Sync_Click"/>
+                    <Button x:Name="AlarmButton" AutomationProperties.Name="Alarmy i spotkania" Style="{StaticResource BarIcon}" Click="Alarm_Click" ToolTip="Alarmy i spotkania"/>
+                    <Button x:Name="LayerButton" AutomationProperties.Name="Warstwa (Ctrl+1 / Ctrl+2)" Style="{StaticResource BarIcon}" Click="Layer_Click" ToolTip="Warstwa (Ctrl+1 / Ctrl+2)"/>
+                    <Button x:Name="MoreButton" AutomationProperties.Name="Więcej" Style="{StaticResource IconButton}" Content="&#xE712;" Click="More_Click" ToolTip="Więcej" FontSize="16"/>
+                    <Button x:Name="SettingsButton" AutomationProperties.Name="Ustawienia" Style="{StaticResource IconButton}" Content="&#xE713;" Click="Settings_Click" ToolTip="Ustawienia" FontSize="16"/>
+                    <Button x:Name="MaxButton" AutomationProperties.Name="Tablica na cały ekran (F11)" Style="{StaticResource IconButton}" Click="Max_Click" ToolTip="Tablica na cały ekran (F11)"/>
+                    <Button x:Name="HideButton" AutomationProperties.Name="Ukryj tablicę" Style="{StaticResource IconButton}" Content="&#xE921;" Click="Hide_Click" ToolTip="Ukryj tablicę (pokażesz ją ikoną w zasobniku albo skrótem)" FontSize="15"/>
                 </StackPanel>
             </Grid>
             <Grid x:Name="ContentHost">
@@ -89,7 +89,7 @@
                                     <TextBlock x:Name="ArchiveCount" Margin="7,0,0,0" Foreground="{StaticResource FgFaint}" FontSize="11"/>
                                 </StackPanel>
                             </Button>
-                            <Button x:Name="DrawerLockButton" Style="{StaticResource IconButton}" Click="DrawerLock_Click" Margin="4,0,0,0" FontSize="12"/>
+                            <Button x:Name="DrawerLockButton" AutomationProperties.Name="Przypnij panel" Style="{StaticResource IconButton}" Click="DrawerLock_Click" Margin="4,0,0,0" FontSize="12"/>
                         </StackPanel>
                         <Button x:Name="EmptyArchiveButton" HorizontalAlignment="Right" Style="{StaticResource LinkButton}" Click="EmptyArchive_Click"
                                 Content="Opróżnij" FontSize="12" Visibility="Collapsed" ToolTip="Przenieś całe archiwum tej warstwy do kosza"/>
@@ -102,7 +102,7 @@
                         </Button>
                     </Grid>
                     <Grid DockPanel.Dock="Top" Margin="0,6,4,6">
-                        <TextBox x:Name="SearchBox" Style="{StaticResource FieldBox}" TextChanged="Search_Changed" Padding="22,3,6,3" FontSize="12"/>
+                        <TextBox x:Name="SearchBox" AutomationProperties.Name="Filtruj backlog…" Style="{StaticResource FieldBox}" TextChanged="Search_Changed" Padding="22,3,6,3" FontSize="12"/>
                         <TextBlock Text="&#xE721;" FontFamily="{StaticResource IconFont}" FontSize="11" Foreground="{StaticResource FgFaint}"
                                    Margin="9,0,0,0" VerticalAlignment="Center" IsHitTestVisible="False"/>
                         <TextBlock x:Name="SearchHint" Text="Filtruj backlog…" Foreground="{StaticResource FgFaint}" FontSize="12"
@@ -125,7 +125,7 @@
                 CornerRadius="12" Background="{DynamicResource DialogBg}" BorderBrush="{StaticResource InkMid}" BorderThickness="1">
             <DockPanel Margin="12">
                 <Grid DockPanel.Dock="Top">
-                    <TextBox x:Name="GlobalSearch" Style="{StaticResource FieldBox}" Padding="26,5,6,5" FontSize="13" TextChanged="GlobalSearch_Changed"/>
+                    <TextBox x:Name="GlobalSearch" AutomationProperties.Name="Szukaj wszędzie…" Style="{StaticResource FieldBox}" Padding="26,5,6,5" FontSize="13" TextChanged="GlobalSearch_Changed"/>
                     <TextBlock Text="&#xE721;" FontFamily="{StaticResource IconFont}" FontSize="12" Foreground="{StaticResource FgFaint}"
                                Margin="10,0,0,0" VerticalAlignment="Center" IsHitTestVisible="False"/>
                     <TextBlock x:Name="GlobalSearchHint" Text="Szukaj w zadaniach, seriach, spotkaniach i archiwum…" Foreground="{StaticResource FgFaint}" FontSize="13"

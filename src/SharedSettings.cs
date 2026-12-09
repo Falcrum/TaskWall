@@ -29,6 +29,7 @@ static class SharedSettings
         nameof(AppSettings.SharedModified), nameof(AppSettings.SharedHash), nameof(AppSettings.SharedPath), nameof(AppSettings.SharedBaseline), nameof(AppSettings.SharedStamps),
         // view state that changes by itself (zoom, filters, the last weekly summary): never a reason to overwrite another PC's settings
         nameof(AppSettings.Timeline), nameof(AppSettings.LastWeekSummary), nameof(AppSettings.NotesSource), nameof(AppSettings.DayNotesLeft),
+        nameof(AppSettings.PaletteRecent),
         // screens and hardware differ per computer
         nameof(AppSettings.BoardMax), nameof(AppSettings.Gap), nameof(AppSettings.SecondMonitor), nameof(AppSettings.SecondView), nameof(AppSettings.Meters),
         // the full-width bar replaces this computer's taskbar: each computer chooses for itself

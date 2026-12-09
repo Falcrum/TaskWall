@@ -1197,6 +1197,10 @@ public sealed class AppSettings
     public bool BoardHidden { get; set; }
     /// <summary>Captions next to the top-bar icons.</summary>
     public bool BarCaptions { get; set; }
+    /// <summary>The first-run guide was shown (or skipped, or the board already had tasks): not shown at start again.</summary>
+    public bool WelcomeShown { get; set; }
+    /// <summary>The command palette's last used actions (their keys), newest first – first in the empty palette.</summary>
+    public List<string>? PaletteRecent { get; set; }
     /// <summary>The backlog / archive drawer stays open while dragging and clicking elsewhere.</summary>
     public bool DrawerLocked { get; set; }
     /// <summary>Done tasks of a day folded into one line.</summary>
