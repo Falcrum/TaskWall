@@ -96,6 +96,28 @@ static class Anim
         el.BeginAnimation(FrameworkElement.HeightProperty, a);
     }
 
+    static readonly System.Runtime.CompilerServices.ConditionalWeakTable<FrameworkElement, System.Runtime.CompilerServices.StrongBox<int>> Resizes = new();
+
+    /// <summary>
+    /// Height from → to, then automatic again (and <paramref name="done"/>). A newer call on the same element takes over:
+    /// the end of an older one does nothing then (a row that unfolds again while it is still folding).
+    /// </summary>
+    public static void Resize(FrameworkElement el, double from, double to, int ms, Action? done = null)
+    {
+        var gen = Resizes.GetOrCreateValue(el);
+        int mine = ++gen.Value;
+        void End()
+        {
+            el.BeginAnimation(FrameworkElement.HeightProperty, null);
+            el.Height = double.NaN;
+            done?.Invoke();
+        }
+        if (!On) { End(); return; }
+        var a = A(from, to, ms);
+        a.Completed += (_, _) => { if (gen.Value == mine) End(); };
+        el.BeginAnimation(FrameworkElement.HeightProperty, a);
+    }
+
     /// <summary>Smooth hover background on a Border (uses its own brush instance).</summary>
     public static void HoverBackground(System.Windows.Controls.Border b, Color normal, Color hover)
     {

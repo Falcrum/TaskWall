@@ -600,14 +600,32 @@ public partial class BoardWindow
         // crossed out on the day it was finished; a planned day: dashed (done: done on all of them)
         var dayState = !planned && dayKey != null ? t.DayStates?.GetValueOrDefault(dayKey) ?? "started" : null;
         bool doneHere = planned ? t.Done : dayState == "done";
-        var grid = new Grid { Margin = new Thickness(0, 0, 0, compact ? 1 : 3), Opacity = doneHere ? 0.5 : planned ? 0.55 : 0.7, Background = Brushes.Transparent, Cursor = Cursors.Hand };
+        var tags = TaskItem.Tags(t.Text, out var rest);
+        // a card like the task's own row (one line; the second line unfolds under the mouse)
+        var row = new Border
+        {
+            CornerRadius = new CornerRadius(6), Padding = new Thickness(4, compact ? 1 : 2, 1, compact ? 1 : 2), Margin = new Thickness(-4, 0, 0, compact ? 1 : 2),
+            Opacity = doneHere ? 0.5 : planned ? 0.55 : 0.7, Cursor = Cursors.Hand,
+        };
+        var (cardBg, cardHover) = RowCard(tags.Count > 0 ? TagColor(tags[0]) : TaskMarks.ProjectColor(t), doneHere);
+        Anim.HoverBackground(row, cardBg, cardHover);
+        var grid = new Grid();
+        row.Child = grid;
         grid.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
         grid.ColumnDefinitions.Add(new ColumnDefinition());
         grid.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
-        grid.Children.Add(TaskMarks.Status(t, TaskMarks.BarWidth, dashed: planned && !t.Done, gap: compact ? 5 : 7, state: dayState));
-        if (TaskMarks.Right(t) is { } proj) { Grid.SetColumn(proj, 2); proj.Margin = new Thickness(3, 1, 0, 1); grid.Children.Add(proj); }
+        grid.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+        // an earlier day (not one planned ahead): its bar sets that day's state – the history can be put right afterwards
+        bool pastDay = !planned && dayKey != null && t.Day != null && !t.Archived && string.CompareOrdinal(dayKey, t.Day) < 0;
+        string next = dayState switch { "started" => "review", "review" => "tests", _ => "started" };
+        var mark = TaskMarks.Status(t, TaskMarks.BarWidth, pastDay ? () => SetStateFrom(t, dayKey!, next, onlyThatDay: true) : null,
+            dashed: planned && !t.Done, gap: compact ? 5 : 7, state: dayState);
+        if (pastDay)
+            mark.ToolTip = ParseKey(dayKey!).ToString("ddd d MMM", Pl) + ": " + TaskMarks.StateName(t, dayState) + "\n"
+                + L.F("Kliknij: {0} tego dnia  ·  prawy przycisk: stan od dnia", TaskMarks.StateName(t, next));
+        grid.Children.Add(mark);
+        if (TaskMarks.Right(t) is { } proj) { Grid.SetColumn(proj, 3); proj.Margin = new Thickness(3, 1, 0, 1); grid.Children.Add(proj); }
         var text = new TextBlock { TextWrapping = TextWrapping.NoWrap, TextTrimming = TextTrimming.CharacterEllipsis, FontSize = fs, Foreground = Res("Fg") };
-        var tags = TaskItem.Tags(t.Text, out var rest);
         var main = new Run(tags.Count > 0 ? rest : t.Text);
         if (doneHere) main.TextDecorations = TextDecorations.Strikethrough;
         text.Inlines.Add(main);
@@ -621,26 +639,40 @@ public partial class BoardWindow
         var lines = new StackPanel();
         lines.Children.Add(text);
         lines.Children.Add(meta);
-        Grid.SetColumn(lines, 1);
-        grid.Children.Add(lines);
+        var clip = new Border { Child = lines, ClipToBounds = true };
+        Grid.SetColumn(clip, 1);
+        grid.Children.Add(clip);
+        // folded: "↷ 2/3" faint at the end of the line; unfolded: the second line with the categories and subtasks
+        var runLabel = new TextBlock { Text = $"↷ {span.Index}/{span.Total}", FontSize = Math.Max(8.5, fs - 2.5), Foreground = Res("FgFaint"), Margin = new Thickness(6, 1, 0, 0), VerticalAlignment = VerticalAlignment.Top };
+        Grid.SetColumn(runLabel, 2);
+        grid.Children.Add(runLabel);
+        void Layout(bool open)
+        {
+            meta.Visibility = open ? Visibility.Visible : Visibility.Collapsed;
+            runLabel.Visibility = open ? Visibility.Collapsed : Visibility.Visible;
+        }
+        Layout(false);
+        UnfoldOnHover(row, clip, Layout);
         var where = t.Archived ? L.T("w archiwum") : ParseKey(t.Day!).ToString("dddd d MMM", Pl);
-        grid.ToolTip = t.Text + "\n" + L.F("Zadanie wielodniowe: dzień {0} z {1}. Teraz: {2}{3}", span.Index, span.Total, where, t.Done ? " – " + L.T("zrobione") : "")
+        row.ToolTip = t.Text + "\n" + L.F("Zadanie wielodniowe: dzień {0} z {1}. Teraz: {2}{3}", span.Index, span.Total, where, t.Done ? " – " + L.T("zrobione") : "")
             + (dayState != null ? "\n" + L.F("Tego dnia: {0}", TaskMarks.StateName(t, dayState)) : "")
             + (planned ? "\n" + L.T("Zaplanowane (Potrwa do…). Shift + przeciągnięcie na dzień zmienia koniec.") : "");
-        grid.MouseLeftButtonUp += (_, e) =>
+        row.MouseLeftButtonUp += (_, e) =>
         {
             e.Handled = true;
+            if (e.OriginalSource is DependencyObject src && IsInside(src, mark)) return; // the bar: that day's state, no jump
             if (t.Day != null && !t.Archived) { _flashId = t.Id; JumpTo(ParseKey(t.Day)); }
         };
-        grid.MouseRightButtonUp += (_, e) =>
+        row.MouseRightButtonUp += (_, e) =>
         {
             e.Handled = true;
             if (Store.Find(t.Id) is not { } live) return;
-            var menu = BuildMenu(live, null, null, grid); // the same menu as on its current day: one task, every day of it
-            menu.PlacementTarget = grid;
+            // the same menu as on its current day (one task, every day of it) – on an earlier day also that day's state
+            var menu = BuildMenu(live, null, null, row, pastDay ? dayKey : null);
+            menu.PlacementTarget = row;
             menu.IsOpen = true;
         };
-        return grid;
+        return row;
     }
 
     /// <summary>"Potrwa do…": the planned last day – the task shows on the workdays up to it (planning ahead).</summary>
@@ -663,6 +695,64 @@ public partial class BoardWindow
             if (IsWeekend(d) || DaysOff.Name(d) != null) continue;
             n++;
             Add(L.F("do {0}  ({1} dni)", d.ToString("ddd d MMM", Pl), n), DayKey(d));
+        }
+        return item;
+    }
+
+    /// <summary>
+    /// Puts a task's history right from an earlier day: its state since <paramref name="day"/> (or, with
+    /// <paramref name="onlyThatDay"/>, on that day alone) – the history, the timeline and the reports show it from then on.
+    /// One step of the undo (Ctrl+Z, or the bar's "Cofnij").
+    /// </summary>
+    void SetStateFrom(TaskItem t, string day, string state, bool onlyThatDay = false) => Do(() =>
+    {
+        var real = Store.Materialize(t);
+        var today = DayKey(DateTime.Today);
+        if (onlyThatDay) real.SetDayState(day, state, today);
+        else real.SetStateSince(day, state, today, Store.IsWorkday);
+        if ((real.Done || real.IsHold) && real.IsTracking) Store.StopTracking(real); // nothing is being done on it now
+        Store.Changed(real);
+        _justToggled = real.Id;
+    }, after: () => ShowUndo((onlyThatDay ? L.F("{0}: {1} w dniu {2}", Short(t.Text), TaskMarks.StateName(t, state), ParseKey(day).ToString("ddd d MMM", Pl))
+        : L.F("{0}: {1} od {2}", Short(t.Text), TaskMarks.StateName(t, state), ParseKey(day).ToString("ddd d MMM", Pl)))));
+
+    /// <summary>The six states as one-click chips that set the task's state from (or on) <paramref name="day"/>.</summary>
+    IEnumerable<MenuChip> StateChips(TaskItem t, string day, string? current, bool onlyThatDay)
+    {
+        var states = new (string Key, string Name)[]
+        {
+            ("todo", onlyThatDay ? L.T("Bez pracy") : L.T("Do zrobienia")), ("started", L.T("W trakcie")), ("review", L.T("Review")),
+            ("tests", L.T("Testy")), ("done", L.T("Zrobione")), ("hold", "Hold"),
+        };
+        foreach (var (key, name) in states)
+            yield return new MenuChip(name, current == key, key == "todo" ? null : TaskMarks.StateColor(t, key), () => SetStateFrom(t, day, key, onlyThatDay));
+    }
+
+    /// <summary>
+    /// "Status od dnia…": a click forgotten on an earlier day (it went to review yesterday) – the task's state from a chosen
+    /// day on: the days it was on the board and the last two weeks of workdays, each with the state it has in the history.
+    /// </summary>
+    MenuItem StateSinceMenu(ContextMenu menu, TaskItem t)
+    {
+        var item = new MenuItem { Header = L.T("Status od dnia…") };
+        if (t.Day == null) { item.IsEnabled = false; return item; }
+        item.ToolTip = L.T("Zapomniane kliknięcie? Stan od wybranego dnia – historia, oś czasu i raporty pokażą go od tamtej pory (Ctrl+Z cofa).");
+        var today = DateTime.Today;
+        var own = ParseKey(t.Day);
+        var last = own < today ? own : today; // the days before it (a task planned ahead: before today)
+        var days = new SortedSet<DateTime>();
+        for (var d = last.AddDays(-1); days.Count < 10 && d > last.AddDays(-60); d = d.AddDays(-1))
+            if (Store.IsWorkday(d)) days.Add(d);
+        foreach (var k in t.WorkedDays ?? new()) if (Days.Parse(k) is { } wd && wd < last) days.Add(wd); // its days, also older ones
+        var history = new Dictionary<string, string>();
+        foreach (var (k, s) in Insights.History(t)) history[k] = s;
+        foreach (var d in days.Reverse())
+        {
+            var k = DayKey(d);
+            var label = d.ToString("dddd d MMM", Pl) + (d == today.AddDays(-1) ? "  " + L.T("(wczoraj)") : "");
+            var dayItem = new MenuItem { Header = label, InputGestureText = history.TryGetValue(k, out var s) ? TaskMarks.StateName(t, s) : "" };
+            dayItem.Items.Add(ChipRow(menu, L.F("Od {0} do dziś", d.ToString("ddd d MMM", Pl)), StateChips(t, k, null, onlyThatDay: false)));
+            item.Items.Add(dayItem);
         }
         return item;
     }

@@ -757,5 +757,14 @@ static partial class L
         ("Nieuruchomione programy w skali szarości", "Programs not running in greyscale"),
         ("Przypięte programy, które nie działają, są szare; przy uruchamianiu nabierają koloru.", "Pinned programs that aren't running are grey; they take on their colour as they start."),
         ("Nie odpowiada – prawy przycisk: Zakończ zadanie", "Not responding – right button: End task"),
+        ("Kliknij: {0} tego dnia  ·  prawy przycisk: stan od dnia", "Click: {0} on that day  ·  right button: state since a day"),
+        ("{0}: {1} w dniu {2}", "{0}: {1} on {2}"),
+        ("{0}: {1} od {2}", "{0}: {1} since {2}"),
+        ("Bez pracy", "Not worked on"),
+        ("Status od dnia…", "State since…"),
+        ("Zapomniane kliknięcie? Stan od wybranego dnia – historia, oś czasu i raporty pokażą go od tamtej pory (Ctrl+Z cofa).", "Forgot a click? The state since a chosen day – the history, the timeline and the reports show it from then on (Ctrl+Z undoes it)."),
+        ("(wczoraj)", "(yesterday)"),
+        ("Od {0} do dziś", "From {0} until today"),
+        ("Stan w dniu {0}", "State on {0}"),
     };
 }

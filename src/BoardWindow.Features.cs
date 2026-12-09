@@ -727,7 +727,8 @@ public partial class BoardWindow
 
     // ---------- task context menu ----------
 
-    ContextMenu BuildMenu(TaskItem t, StackPanel? content, TextBlock? text, FrameworkElement row)
+    /// <param name="dayKey">An earlier day of a multi-day task the menu was opened on: that day's own state comes first.</param>
+    ContextMenu BuildMenu(TaskItem t, StackPanel? content, TextBlock? text, FrameworkElement row, string? dayKey = null)
     {
         // order: status and priority (one click, no sub-menus) · edit · when · details · archive / delete
         var menu = new ContextMenu();
@@ -738,6 +739,10 @@ public partial class BoardWindow
             return mi;
         }
 
+        // ----- an earlier day of the task: its state that day (the history, put right by hand) -----
+        if (dayKey != null && t.Day != null && string.CompareOrdinal(dayKey, t.Day) < 0)
+            menu.Items.Add(ChipRow(menu, L.F("Stan w dniu {0}", ParseKey(dayKey).ToString("ddd d MMM", Pl)),
+                StateChips(t, dayKey, t.DayStates?.GetValueOrDefault(dayKey) ?? "started", onlyThatDay: true)));
         // ----- status: the five states of the bar -----
         menu.Items.Add(ChipRow(menu, L.T("Status"), new[]
         {
@@ -756,6 +761,7 @@ public partial class BoardWindow
             prios.Add(new MenuChip(new string('!', level) + "  " + name, string.Equals(t.Priority, name, StringComparison.OrdinalIgnoreCase), PriorityColor(name), () => SetPriority(t, name)));
         }
         menu.Items.Add(ChipRow(menu, L.T("Priorytet"), prios));
+        if (t.Day != null && !t.IsVirtual) menu.Items.Add(StateSinceMenu(menu, t)); // a state change forgotten on an earlier day
         menu.Items.Add(new Separator());
 
         // ----- edit -----
