@@ -704,12 +704,12 @@ public partial class BoardWindow : GlassWindow
             case ViewMode.Report when _reportView is { } rv:
                 // T 44 | 26 paź – 1 lis   or   T 40–44 | PAŹDZIERNIK 2026
                 var rto = rv.Month ? rv.From.AddMonths(1).AddDays(-1) : rv.From.AddDays(6);
-                RangeText.Inlines.Add(new Run(rv.Month ? L.F("T {0}–{1}", WeekNo(rv.From), WeekNo(rto)) : L.F("T {0}", WeekNo(rv.From))) { FontWeight = FontWeights.Bold });
+                RangeText.Inlines.Add(new Run(rv.Month ? L.F("Tydz. {0}–{1}", WeekNo(rv.From), WeekNo(rto)) : L.F("Tydz. {0}", WeekNo(rv.From))) { FontWeight = FontWeights.Bold });
                 RangeText.Inlines.Add(new Run("   |   ") { Foreground = Res("FgFaint") });
                 RangeText.Inlines.Add(new Run(rv.Month ? rv.From.ToString("MMMM yyyy", Pl).ToUpper(Pl) : $"{rv.From.ToString("d MMM", Pl)} – {rto.ToString("d MMM", Pl)}") { FontWeight = FontWeights.SemiBold, Foreground = Res("FgDim") });
                 break;
             case ViewMode.Day:
-                RangeText.Inlines.Add(new Run(L.F("T {0}", WeekNo(_dayDate))) { FontWeight = FontWeights.Bold });
+                RangeText.Inlines.Add(new Run(L.F("Tydz. {0}", WeekNo(_dayDate))) { FontWeight = FontWeights.Bold });
                 RangeText.Inlines.Add(new Run("   |   ") { Foreground = Res("FgFaint") });
                 RangeText.Inlines.Add(new Run(AlarmWindow.DayTitle(_dayDate)) { FontWeight = FontWeights.SemiBold, Foreground = Res("FgDim") });
                 break;
@@ -717,7 +717,7 @@ public partial class BoardWindow : GlassWindow
             {
                 var first = Monday(_monthFirst);
                 var last = first.AddDays(7 * MonthRows() - 1);
-                RangeText.Inlines.Add(new Run(L.F("T {0}–{1}", WeekNo(first), WeekNo(last))) { FontWeight = FontWeights.Bold });
+                RangeText.Inlines.Add(new Run(L.F("Tydz. {0}–{1}", WeekNo(first), WeekNo(last))) { FontWeight = FontWeights.Bold });
                 RangeText.Inlines.Add(new Run("   |   ") { Foreground = Res("FgFaint") });
                 RangeText.Inlines.Add(new Run(_monthFirst.ToString("MMMM yyyy", Pl).ToUpper(Pl)) { FontWeight = FontWeights.SemiBold, Foreground = Res("FgDim") });
                 break;
@@ -728,7 +728,7 @@ public partial class BoardWindow : GlassWindow
                 var first = FirstMonday;
                 var last = first.AddDays(7 * WeekCount - 1);
                 var fmt = first.Year == DateTime.Today.Year && last.Year == DateTime.Today.Year ? "d MMM" : "d MMM yyyy";
-                RangeText.Inlines.Add(new Run(WeekCount == 2 ? L.F("T {0}–{1}", WeekNo(first), WeekNo(first.AddDays(7))) : L.F("T {0}", WeekNo(first))) { FontWeight = FontWeights.Bold });
+                RangeText.Inlines.Add(new Run(WeekCount == 2 ? L.F("Tydz. {0}–{1}", WeekNo(first), WeekNo(first.AddDays(7))) : L.F("Tydz. {0}", WeekNo(first))) { FontWeight = FontWeights.Bold });
                 RangeText.Inlines.Add(new Run("   |   ") { Foreground = Res("FgFaint") });
                 RangeText.Inlines.Add(new Run($"{first.ToString(fmt, Pl)} – {last.ToString(fmt, Pl)}".ToUpper(Pl)) { FontWeight = FontWeights.SemiBold, Foreground = Res("FgDim") });
                 break;

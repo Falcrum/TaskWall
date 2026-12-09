@@ -151,7 +151,8 @@ public sealed class DayView : Grid
         ColumnDefinitions[0].MinWidth = notesLeft ? 260 : 0;
         ColumnDefinitions[2].MinWidth = notesLeft ? 0 : 260;
         _date = date.Date;
-        _notesTitle.Text = L.Up(L.T("Notatki")) + "  ·  " + _date.ToString("dddd d MMMM", BoardWindow.Pl);
+        // the day as on the board's day headers: the number first, then the full day name ("9 grudnia · ŚRODA")
+        _notesTitle.Text = L.Up(L.T("Notatki")) + "  ·  " + _date.ToString("d MMMM", BoardWindow.Pl) + " · " + L.Up(BoardWindow.Pl.DateTimeFormat.GetDayName(_date.DayOfWeek));
         _notesTitle.Foreground = Res("FgDim");
         _noteStore = _host.Store();
         _noteKey = Key(_date);
