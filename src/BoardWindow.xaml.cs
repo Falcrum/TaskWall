@@ -99,7 +99,10 @@ public partial class BoardWindow : GlassWindow
         Closed += (_, _) => { _dayTimer.Stop(); _trackTimer?.Stop(); _dayView?.StopTimers(); _timeline?.StopTimers(); };
         _syncFlash.Tick += (_, _) => { _syncFlash.Stop(); SyncText.Text = ""; };
         InitFeatures();
+        SyncHealthHost.Content = _syncHealth = new SyncIndicator();
     }
+
+    SyncIndicator? _syncHealth;
 
     // ---------- helpers ----------
 
@@ -409,7 +412,8 @@ public partial class BoardWindow : GlassWindow
     {
         if (!quiet)
         {
-            SyncText.Text = L.T("↻ zsynchronizowano");
+            SyncText.Text = SyncIndicator.Flash();
+            _syncHealth?.Refresh();
             _syncFlash.Stop();
             _syncFlash.Start();
         }
