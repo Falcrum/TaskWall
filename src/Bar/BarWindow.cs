@@ -587,17 +587,24 @@ public sealed class BarWindow : GlassWindow
                 Native.SetWindowPos(_trayWindow, IntPtr.Zero, x0, y0, 0, 0, Move);
             }
         }
-        Keys.Press(Keys.LWin, Keys.B);
+        Keys.WinChord(Keys.B);
         _trayOpen = true;
         TurnCaret(true);
+        int gen = ++_trayGen;
+        _trayEntered = false;
+        System.Threading.Tasks.Task.Run(() => EnterOnChevron(gen));
         int ticks = 0, still = 0;
-        bool shown = false;
+        bool shown = false, go = false;
         _trayTimer = new DispatcherTimer(DispatcherPriority.Send) { Interval = TimeSpan.FromMilliseconds(15) };
         _trayTimer.Tick += (_, _) =>
         {
             ticks++;
-            if (ticks == 4) Keys.Press(Keys.Return);
-            if (ticks < 4) return;
+            if (!go)
+            {
+                if (!_trayEntered) { if (ticks > 120) CloseTray(); return; } // the chevron never got the focus
+                go = true;
+                ticks = 4; // from the Enter on: the panel's own time to come, as before
+            }
             if (_trayWindow == IntPtr.Zero) _trayWindow = FindOverflow();
             bool visible = _trayWindow != IntPtr.Zero && Native.IsWindowVisible(_trayWindow) && Native.GetWindowRect(_trayWindow, out var r) && r.Right > r.Left;
             if (!visible)
@@ -619,6 +626,90 @@ public sealed class BarWindow : GlassWindow
             else if (!there) CutTray(); // moving away: its closing animation starts at the taskbar's place – not seen
         };
         _trayTimer.Start();
+    }
+
+    /// <summary>The tray opening under way (a newer click makes an older wait give up), and whether its Enter was pressed.</summary>
+    volatile int _trayGen;
+    volatile bool _trayEntered;
+
+    /// <summary>
+    /// Enter only once the keyboard focus is on the tray's chevron (a thread of its own: UI Automation asks Explorer). Win+B
+    /// first activates the hidden taskbar, whose focus starts on the Start button and only then moves to the tray – the first
+    /// time (Explorer's taskbar not yet woken) that takes longer than the fixed 60 ms the Enter used to wait, so the Enter
+    /// pressed Start and the Start menu opened instead of the hidden icons. Still on Start after a while: Win+B once more
+    /// (with the taskbar already focused it goes straight to the tray). Never reached: Escape gives the taskbar's focus back.
+    /// </summary>
+    void EnterOnChevron(int gen)
+    {
+        bool again = false;
+        var since = Environment.TickCount64;
+        uint explorer = 0;
+        while (gen == _trayGen && _trayOpen)
+        {
+            long waited = Environment.TickCount64 - since;
+            var focus = TrayFocus(ref explorer);
+            if (focus == TrayFocusAt.Tray)
+            {
+                Keys.Press(Keys.Return);
+                _trayEntered = true;
+                return;
+            }
+            if (focus == TrayFocusAt.Start && !again && waited > 150)
+            {
+                again = true;
+                if (!FocusChevron()) Keys.WinChord(Keys.B);
+            }
+            if (waited > 1500)
+            {
+                if (focus != TrayFocusAt.Elsewhere) Keys.Press(Keys.Escape);
+                Log.Error("tray chevron: the focus never came to the tray (" + focus + ")");
+                return;
+            }
+            System.Threading.Thread.Sleep(15);
+        }
+    }
+
+    enum TrayFocusAt { Elsewhere, Taskbar, Start, Tray }
+
+    /// <summary>The keyboard focus put on the Windows 11 chevron ("SystemTrayIcon" in the taskbar) by UI Automation; false when it isn't found.</summary>
+    static bool FocusChevron()
+    {
+        try
+        {
+            var bar = Native.FindWindow("Shell_TrayWnd", null);
+            if (bar == IntPtr.Zero) return false;
+            var root = System.Windows.Automation.AutomationElement.FromHandle(bar);
+            var chevron = root?.FindFirst(System.Windows.Automation.TreeScope.Descendants,
+                new System.Windows.Automation.PropertyCondition(System.Windows.Automation.AutomationElement.AutomationIdProperty, "SystemTrayIcon"));
+            if (chevron == null) return false;
+            chevron.SetFocus();
+            return true;
+        }
+        catch { return false; }
+    }
+
+    /// <summary>Where the keyboard focus is: outside the taskbar, on it but not yet anywhere, on its Start button, or on a button of the tray (the chevron).</summary>
+    static TrayFocusAt TrayFocus(ref uint explorer)
+    {
+        var fg = Native.GetForegroundWindow();
+        if (Native.ClassName(fg) is not ("Shell_TrayWnd" or "Shell_SecondaryTrayWnd")) return TrayFocusAt.Elsewhere;
+        if (explorer == 0) Native.GetWindowThreadProcessId(fg, out explorer);
+        try
+        {
+            var el = System.Windows.Automation.AutomationElement.FocusedElement;
+            if (el == null) return TrayFocusAt.Taskbar;
+            var c = el.Current;
+            if (c.ProcessId != explorer) return TrayFocusAt.Taskbar;
+            var id = c.AutomationId ?? "";
+            if (id == "StartButton") return TrayFocusAt.Start;
+            // Windows 11: the chevron is "SystemTrayIcon"; Windows 10: a button of the notification area. The taskbar's own
+            // window or pane (no button yet), its Search / Task View / Widgets buttons and the programs' buttons are not there
+            if (id == "SystemTrayIcon") return TrayFocusAt.Tray;
+            if (c.ControlType == System.Windows.Automation.ControlType.Button && id is not ("SearchButton" or "TaskViewButton" or "WidgetsButton")
+                && !id.StartsWith("Appid:", StringComparison.OrdinalIgnoreCase)) return TrayFocusAt.Tray;
+            return TrayFocusAt.Taskbar;
+        }
+        catch { return TrayFocusAt.Taskbar; }
     }
 
     /// <summary>While the panel is open: another window in front means it is closing – cut at once, before its animation shows.</summary>
@@ -672,5 +763,19 @@ static class Keys
     {
         foreach (var k in keys) keybd_event(k, 0, 0, UIntPtr.Zero);
         for (int i = keys.Length - 1; i >= 0; i--) keybd_event(keys[i], 0, KEYEVENTF_KEYUP, UIntPtr.Zero);
+    }
+
+    /// <summary>
+    /// Win+key with an unassigned key (VK 0xE8) tapped before Win is let go: should the shell miss the key (busy waking the
+    /// hidden taskbar), Win alone is still not taken for a press of the Start key.
+    /// </summary>
+    public static void WinChord(byte key)
+    {
+        keybd_event(LWin, 0, 0, UIntPtr.Zero);
+        keybd_event(key, 0, 0, UIntPtr.Zero);
+        keybd_event(key, 0, KEYEVENTF_KEYUP, UIntPtr.Zero);
+        keybd_event(0xE8, 0, 0, UIntPtr.Zero);
+        keybd_event(0xE8, 0, KEYEVENTF_KEYUP, UIntPtr.Zero);
+        keybd_event(LWin, 0, KEYEVENTF_KEYUP, UIntPtr.Zero);
     }
 }

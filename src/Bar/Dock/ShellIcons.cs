@@ -88,8 +88,17 @@ static class ShellIcons
             finally { Marshal.ReleaseComObject(item); }
         }
         img ??= WindowIcon(window);
-        Icons[key] = img;
+        // none: remembered (not asked again on every refresh) – unless the program's file is missing, which a repaired pin
+        // (a Store app updated to a new folder) or a reinstalled program brings back
+        if (img != null || string.IsNullOrEmpty(exe) || File.Exists(exe)) Icons[key] = img;
         return img;
+    }
+
+    /// <summary>The program's icon and name read again next time (its pin now points at another file or app id).</summary>
+    public static void Forget(string key)
+    {
+        Icons.Remove(key);
+        Names.Remove(key);
     }
 
     /// <summary>The program's name as the Start menu shows it ("Blender", "Terminal"), else the file's description or name.</summary>
@@ -151,7 +160,11 @@ static class ShellIcons
     {
         try
         {
-            if (HasExe(exe))
+            // a Store program by its package's app id (its file in WindowsApps started directly runs without the package's identity,
+            // and the path is gone after the next update); the file only to run it as administrator
+            if (!admin && PackagedApps.IsPackaged(exe) && PackagedApps.IsPackageAppId(appId))
+                Process.Start(new ProcessStartInfo("explorer.exe", @"shell:AppsFolder\" + appId) { UseShellExecute = true });
+            else if (HasExe(exe))
                 Process.Start(new ProcessStartInfo(exe!, args ?? "") { UseShellExecute = true, WorkingDirectory = Path.GetDirectoryName(exe) ?? "", Verb = admin ? "runas" : "" });
             else if (!string.IsNullOrEmpty(appId))
                 Process.Start(new ProcessStartInfo("explorer.exe", @"shell:AppsFolder\" + appId) { UseShellExecute = true }); // a Store app can't be elevated: started normally
