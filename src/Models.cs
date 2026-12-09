@@ -1197,6 +1197,8 @@ public sealed class AppSettings
     public bool BoardHidden { get; set; }
     /// <summary>Captions next to the top-bar icons.</summary>
     public bool BarCaptions { get; set; }
+    /// <summary>Settings window: also show the rarely changed ("advanced") rows (a search shows them anyway).</summary>
+    public bool ShowAdvancedSettings { get; set; }
     /// <summary>The backlog / archive drawer stays open while dragging and clicking elsewhere.</summary>
     public bool DrawerLocked { get; set; }
     /// <summary>Done tasks of a day folded into one line.</summary>
