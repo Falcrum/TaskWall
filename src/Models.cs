@@ -1166,6 +1166,8 @@ public sealed class AppSettings
     public bool StackHover { get; set; } = true;
     /// <summary>The programs pinned to the dock, in order.</summary>
     public List<DockPin> DockPins { get; set; } = new();
+    /// <summary>Per account: the cloud drive account its folder was first seen on (DriveCheck warns when it changes). Per computer.</summary>
+    public Dictionary<string, string>? DriveAccounts { get; set; }
     /// <summary>The weather now on the left of the top bar (needs a place in Settings → Pogoda).</summary>
     public bool BarWeather { get; set; } = true;
     /// <summary>The top bar's load rings on the right, in order: cpu, gpu, ram, disk, net (empty = none).</summary>

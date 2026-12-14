@@ -110,23 +110,12 @@ public partial class BoardWindow
             _spinStop.Tick += StopSpin;
             _spinStop.Start();
         }
-        string T(DateTime? t) => t is { } v ? (v.Date == DateTime.Today ? v.ToString("HH:mm:ss") : v.ToString("ddd HH:mm", Pl)) : "—";
         var notion = S.AccountFor(S.Layer).Notion;
         var level = SyncIndicator.LevelOf(st);
-        var tip = SyncIndicator.Health(st) + "\n\n" + L.F("Synchronizacja: {0}", App.AccountName(S.Layer)) + "\n" + st.Folder
-            + (SettingsStore.DriveLabel(st.Folder) is { Length: > 0 } drive ? "\n" + L.F("Dysk: {0}", drive) : "")
-            + "\n" + L.F("Zadań w danych: {0} (w archiwum {1})", st.Data.Tasks.Count(t => !t.Archived), st.Data.Tasks.Count(t => t.Archived))
-            + "\n\n" + L.F("Zapisano: {0}", T(st.LastSaved))
-            + "\n" + L.F("Sprawdzono folder: {0}", T(st.LastCheck))
-            + "\n" + L.F("Zmiany z innego komputera: {0}", T(st.LastExternalChange))
-            + DevicesLine(st)
-            + (notion.Configured ? "\n" + L.F("Notion: {0}", notion.LastResult ?? "—") : "")
-            + (st.Offline != null ? "\n\n⚠ " + L.F("Czekam na folder {0} – do tego czasu tablica pracuje na kopii z tego komputera; zmiany trafią do folderu, gdy się pojawi.", st.Offline) : "")
-            + (st.LastError != null ? "\n\n⚠ " + st.LastError : "")
-            + "\n\n" + L.T("Kliknij, żeby zsynchronizować teraz")
-            + "\n" + L.T("Prawy przycisk: Stan synchronizacji… (Ustawienia → Konta)");
-        SyncButton.ToolTip = tip;
+        // the drive behind the folder: checked in the background, the button repaints when the finding changes
+        DriveCheck.Refresh(S.Layer, st.Folder, UpdateSyncIcon);
         bool error = level == SyncIndicator.Level.Error || st.Offline != null || notion.LastResult?.Contains(L.T("błąd")) == true;
+        SyncButton.ToolTip = new ToolTip { Content = SyncTip(st, notion, level, error) };
         SyncButton.Foreground = st.Syncing || App.Instance.NotionRunning || rot.HasAnimatedProperties ? Res("AccentBrush") // in the accent while it works
             : error ? B(Color.FromRgb(0xF2, 0x6D, 0x6D)) : Res("FgDim");
         if (_syncDot != null)
@@ -141,19 +130,6 @@ public partial class BoardWindow
 
     System.Windows.Shapes.Ellipse? _syncDot;
 
-    /// <summary>"Komputery: KAMIL-HOME (ten), QUESTLINE-KAMIL – 12 min temu" (when each one last wrote its file).</summary>
-    static string DevicesLine(BoardStore st)
-    {
-        var list = st.Devices();
-        if (list.Count == 0) return "";
-        string Ago(DateTime t)
-        {
-            var d = DateTime.Now - t;
-            return d.TotalMinutes < 1 ? L.T("przed chwilą") : d.TotalHours < 1 ? L.F("{0} min temu", (int)d.TotalMinutes)
-                : d.TotalDays < 1 ? L.F("{0} h temu", (int)d.TotalHours) : t.ToString("ddd d MMM HH:mm", Pl);
-        }
-        return "\n" + L.T("Komputery:") + " " + string.Join(", ", list.Select(x => x.Computer + (x.Computer == BoardStore.Machine ? " (" + L.T("ten") + ")" : "") + " – " + Ago(x.Written)));
-    }
 
     void StopSpin(object? s, EventArgs e)
     {

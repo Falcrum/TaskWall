@@ -177,6 +177,25 @@ static partial class L
     static readonly (string Pl, string En)[] WorkSync =
     {
         ("nic tu nie zapisał od {0} dni – sprawdź na nim folder konta (Ustawienia → Konta), może zapisuje gdzie indziej", "hasn't written here for {0} days – check the account's folder on it (Settings → Accounts), it may be saving elsewhere"),
+        // the sync button's tip and the drive check
+        ("Folder", "Folder"),
+        ("Konto", "Account"),
+        ("Ścieżka", "Path"),
+        ("Dysk", "Drive"),
+        ("Zadania", "Tasks"),
+        ("Komputery", "Computers"),
+        ("{0} (w archiwum {1})", "{0} ({1} archived)"),
+        ("zapisał {0}", "wrote {0}"),
+        ("scalono {0}", "merged {0}"),
+        ("Ostatnio", "Lately"),
+        ("Zapisano", "Saved"),
+        ("Sprawdzono folder", "Folder checked"),
+        ("Zmiany z innego komputera", "Changes from another computer"),
+        ("Konflikty", "Conflicts"),
+        ("{0} – obie wersje zachowane, ostatni {1}", "{0} – both versions kept, the last {1}"),
+        ("Klik: synchronizuj teraz  ·  prawy przycisk: stan synchronizacji (Ustawienia → Konta)", "Click: sync now  ·  right click: sync state (Settings → Accounts)"),
+        ("{0} zapisuje dane tego konta w innym folderze: {1} – ostatnio {2}. Ten komputer używa {3}. Ustaw na obu komputerach ten sam folder (Ustawienia → Konta).", "{0} saves this account's data in another folder: {1} – last {2}. This computer uses {3}. Set the same folder on both computers (Settings → Accounts)."),
+        ("Folder {0} jest teraz na dysku konta {1}, a wcześniej był na {2} – zmieniły się litery dysków albo zalogowane konto. Sprawdź folder w Ustawienia → Konta.", "The folder {0} is now on the drive of {1}, before it was on {2} – the drive letters or the signed-in account changed. Check the folder in Settings → Accounts."),
         // updates from GitHub's releases
         ("Jest nowsza wersja {0} (GitHub).", "A newer version {0} is out (GitHub)."),
         ("Na GitHubie jest już wersja {0}, ale jeszcze bez instalatora (wydanie powstaje samo kilka minut po wysłaniu kodu).", "GitHub already has version {0}, but no installer for it yet (the release builds itself a few minutes after the code is pushed)."),

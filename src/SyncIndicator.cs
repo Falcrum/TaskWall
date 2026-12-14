@@ -56,6 +56,7 @@ sealed class SyncIndicator
             if (d.FileTime is { } ft && now - ft > Grace && ft > (d.Read ?? DateTime.MinValue) && (d.Read != null || d.Merged != null)) return Level.Waiting;
             if (Silent(d, now)) return Level.Waiting;
         }
+        if (DriveCheck.For(st.Folder) != null) return Level.Waiting; // another computer writes this account's data elsewhere
         return Level.Ok;
     }
 

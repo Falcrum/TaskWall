@@ -35,9 +35,10 @@
                         </StackPanel>
                     </Border>
                     <Border Width="1" Height="16" Margin="8,0,4,0" Background="{StaticResource Line}"/>
+                    <!-- back ‹ today › forward: today between the arrows -->
+                    <Button x:Name="PrevButton" AutomationProperties.Name="Wstecz" Style="{StaticResource IconButton}" Content="&#xE76B;" Click="Prev_Click" Margin="0,0,2,0" ToolTip="Wstecz"/>
                     <Button x:Name="TodayButton" AutomationProperties.Name="Dziś" Style="{StaticResource BarIcon}" Click="Today_Click" ToolTip="Dziś"/>
-                    <Button x:Name="PrevButton" AutomationProperties.Name="Wstecz" Style="{StaticResource IconButton}" Content="&#xE76B;" Click="Prev_Click" Margin="2,0,0,0" ToolTip="Wstecz"/>
-                    <Button x:Name="NextButton" AutomationProperties.Name="Dalej" Style="{StaticResource IconButton}" Content="&#xE76C;" Click="Next_Click" ToolTip="Dalej"/>
+                    <Button x:Name="NextButton" AutomationProperties.Name="Dalej" Style="{StaticResource IconButton}" Content="&#xE76C;" Click="Next_Click" Margin="2,0,0,0" ToolTip="Dalej"/>
                     <TextBlock x:Name="RangeText" VerticalAlignment="Center" Margin="8,0,0,0" FontSize="12"/>
                     <Button x:Name="OverdueButton" Style="{StaticResource BarButton}" Click="Overdue_Click" Margin="8,0,0,0"
                             Visibility="Collapsed" ToolTip="Przenieś niezrobione zadania z minionych dni na dziś"/>

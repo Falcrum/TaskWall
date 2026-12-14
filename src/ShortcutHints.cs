@@ -195,7 +195,7 @@ public partial class BoardWindow
     {
         _toolbar = new[]
         {
-            PrevButton, NextButton, TodayButton, DayViewButton, WeeksButton, YearButton, TimelineButton, ReportButton,
+            PrevButton, TodayButton, NextButton, DayViewButton, WeeksButton, YearButton, TimelineButton, ReportButton,
             OverdueButton, SearchButton, BacklogButton, ArchiveButton, SyncButton, AlarmButton, LayerButton, MoreButton, SettingsButton, MaxButton, HideButton,
         };
         var ring = FocusRing();
