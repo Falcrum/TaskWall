@@ -138,6 +138,7 @@ public partial class App : Application
         SettingsStore.Save(Settings);
         ApplyTheme();
 
+        if (Dev.Arg("--drive-check") is { } dcFolder) { var (dcF, dcA) = DriveCheck.Check(dcFolder, Dev.Arg("--seen")); System.IO.File.WriteAllText(Dev.Arg("--out") ?? "drive-check.txt", "account: " + dcA + "\nwarning: " + dcF?.Warning + "\nother: " + dcF?.OtherFolder); Shutdown(); return; }
         if (Dev.Arg("--selftest") is { } testOut) { Dev.SelfTest(testOut); Shutdown(); return; }
         Watchdog.Start(Dispatcher); // a hang of the board goes to error.log, with what it was doing
         var lap = new StartLaps();

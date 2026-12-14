@@ -9,6 +9,13 @@ namespace TaskWall;
 
 public partial class BoardWindow
 {
+    /// <summary>--open sync-tip: the sync button's tip shown without hovering (for screenshots).</summary>
+    public void DevSyncTip()
+    {
+        UpdateSyncIcon();
+        if (SyncButton.ToolTip is ToolTip tt) { tt.PlacementTarget = SyncButton; tt.Placement = System.Windows.Controls.Primitives.PlacementMode.Bottom; tt.StaysOpen = true; tt.IsOpen = true; }
+    }
+
     static readonly Color TipRed = Color.FromRgb(0xF2, 0x6D, 0x6D), TipAmber = Color.FromRgb(0xE8, 0xA2, 0x3A);
 
     /// <summary>
