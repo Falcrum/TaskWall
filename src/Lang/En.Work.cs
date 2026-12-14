@@ -176,6 +176,17 @@ static partial class L
     /// <summary>Sync status indicator and save / sync messages.</summary>
     static readonly (string Pl, string En)[] WorkSync =
     {
+        // updates from GitHub's releases
+        ("Jest nowsza wersja {0} (GitHub).", "A newer version {0} is out (GitHub)."),
+        ("Na GitHubie jest już wersja {0}, ale jeszcze bez instalatora (wydanie powstaje samo kilka minut po wysłaniu kodu).", "GitHub already has version {0}, but no installer for it yet (the release builds itself a few minutes after the code is pushed)."),
+        ("GitHub: nie udało się sprawdzić ({0}).", "GitHub: couldn't check ({0})."),
+        ("GitHub: najnowsze wydanie {0}.", "GitHub: latest release {0}."),
+        ("GitHub: brak wydań.", "GitHub: no releases."),
+        ("Pobrany plik nie jest instalatorem wersji {0}.", "The downloaded file is not the installer of version {0}."),
+        ("Jest nowsza wersja TaskWall: {0} (masz {1}).\nInstalator jest na GitHubie ({2} MB).\n\nPobrać i zaktualizować teraz? Program uruchomi się ponownie, zadania i ustawienia zostają.", "A newer TaskWall is out: {0} (you have {1}).\nIts installer is on GitHub ({2} MB).\n\nDownload and update now? The app restarts; tasks and settings stay."),
+        ("Pobieram wersję {0}…", "Downloading version {0}…"),
+        ("Pobieranie aktualizacji nie powiodło się.", "Downloading the update failed."),
+        ("Nie udało się pobrać aktualizacji:", "Couldn't download the update:"),
         ("Zapisano i zsynchronizowano", "Saved and synced"),
         ("Synchronizacja czeka", "Sync is waiting"),
         ("Problem z zapisem / synchronizacją", "Problem saving / syncing"),

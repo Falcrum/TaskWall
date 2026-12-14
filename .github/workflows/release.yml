@@ -1,0 +1,60 @@
+# Every push to main with a version that has no release yet: build the installer and publish it as release v<Version>.
+# The installed TaskWall checks the latest release (src/Updater.cs, Updater.GitHub), so an update made on any computer
+# reaches the others without depending on a cloud folder or on anyone remembering to publish.
+name: Release
+
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+concurrency:
+  group: release
+  cancel-in-progress: false
+
+jobs:
+  release:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 1
+
+      - name: Version
+        id: version
+        shell: pwsh
+        run: |
+          $v = ([xml](Get-Content TaskWall.csproj)).Project.PropertyGroup.Version | Where-Object { $_ } | Select-Object -First 1
+          if (-not $v) { throw "No <Version> in TaskWall.csproj" }
+          "version=$v" >> $env:GITHUB_OUTPUT
+          gh release view "v$v" --repo $env:GITHUB_REPOSITORY *> $null
+          if ($LASTEXITCODE -eq 0) { "exists=true" >> $env:GITHUB_OUTPUT; Write-Host "Release v$v exists - nothing to do" }
+          else { "exists=false" >> $env:GITHUB_OUTPUT; Write-Host "Release v$v is new" }
+          exit 0
+        env:
+          GH_TOKEN: ${{ github.token }}
+
+      - uses: actions/setup-dotnet@v4
+        if: steps.version.outputs.exists == 'false'
+        with:
+          dotnet-version: 9.0.x
+
+      - name: Build the installer
+        if: steps.version.outputs.exists == 'false'
+        shell: pwsh
+        run: ./build.ps1
+
+      - name: Publish the release
+        if: steps.version.outputs.exists == 'false'
+        shell: pwsh
+        run: |
+          $v = "${{ steps.version.outputs.version }}"
+          $file = (Get-Item dist/TaskWall-Setup.exe).VersionInfo.FileVersion
+          if (-not $file.StartsWith($v)) { throw "The installer says $file, the project $v" }
+          git log -1 --format=%B | Out-File -Encoding utf8 notes.md
+          gh release create "v$v" dist/TaskWall-Setup.exe --repo $env:GITHUB_REPOSITORY --target $env:GITHUB_SHA --title "TaskWall $v" --notes-file notes.md --latest
+        env:
+          GH_TOKEN: ${{ github.token }}

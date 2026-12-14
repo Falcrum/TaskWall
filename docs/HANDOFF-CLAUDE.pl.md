@@ -16,6 +16,7 @@ Zanim napiszesz kod, pokaż krótko, które pliki zmienisz i jak podzielisz etap
 - **Technologia:** C#, .NET 9, WPF, P/Invoke do Win32 (`src/Native.cs`).
 - **Budowanie:** `.\build.ps1` (EXE i instalator `dist\TaskWall-Setup.exe`), `.\build.ps1 -NoSetup` (tylko EXE).
 - **Opisy commitów:** zaczynają się od numeru wersji, po nim pełny opis zmian, np. `0.41.2: …`.
+- **Wydania i aktualizacje:** każdy nowy numer wersji musi trafić na GitHub (`git push origin main`). Po pushu GitHub Actions (`.github/workflows/release.yml`) sam buduje instalator i publikuje wydanie `v<Version>`; zainstalowany TaskWall na każdym komputerze sprawdza najnowsze wydanie przy starcie i co 6 h (`src/Updater.cs`, `Updater.GitHub`) i proponuje aktualizację. Nie trzeba ręcznie tworzyć tagów ani wydań. Wersja wypchnięta bez wydania (np. błąd builda w Actions) jest widoczna w Ustawienia → Info → Aktualizacje i w `error.log`.
 - **Pliki ważne dla planu:**
   - `src/GlassWindow.cs`: baza okien ze szkłem. `WndProc` przepisuje `WM_WINDOWPOSCHANGING` na `HWND_BOTTOM`, czyli trzyma tablicę tuż nad pulpitem. Hook `EVENT_SYSTEM_FOREGROUND` obsługuje „pokaż pulpit” (Win+D) i podgląd; za pulpit uznaje tylko okna klasy `WorkerW` i `Progman`.
   - `src/ClockWindows.cs`: `ClockWindow`, czyli dzisiejszy górny pasek wiszący u góry ekranu na szerokość tablicy: pogoda z lewej, zegar i data na środku (klik otwiera `CalendarWindow`), obciążenie z prawej.
