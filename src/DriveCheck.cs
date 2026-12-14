@@ -35,7 +35,6 @@ static class DriveCheck
     /// <summary>Checks <paramref name="folder"/> in the background when it's due; <paramref name="done"/> runs on the UI thread when the result changed.</summary>
     public static void Refresh(string layer, string? folder, Action done)
     {
-        Log.Error($"DBG drive refresh layer={layer} folder={folder}");
         if (string.IsNullOrWhiteSpace(folder) || Dev.Arg("--data") != null) return;
         if (Cache.TryGetValue(folder, out var c) && DateTime.Now - c.At < Every) return;
         if (!Running.TryAdd(folder, true)) return;
@@ -49,7 +48,6 @@ static class DriveCheck
             catch (Exception ex) { Log.Error("drive check " + folder, ex); }
             finally { Running.TryRemove(folder, out _); }
             Cache[folder] = (DateTime.Now, f);
-            Log.Error($"DBG drive checked account={account} finding={f?.Warning} seen={seen}");
             App.Current?.Dispatcher.BeginInvoke(() =>
             {
                 // the account the folder's drive belongs to, remembered the first time it is known
