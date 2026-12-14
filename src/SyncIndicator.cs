@@ -54,9 +54,17 @@ sealed class SyncIndicator
             if (d.Problem != null) return Level.Waiting;
             // its file is newer than the last time anything was read from it
             if (d.FileTime is { } ft && now - ft > Grace && ft > (d.Read ?? DateTime.MinValue) && (d.Read != null || d.Merged != null)) return Level.Waiting;
+            if (Silent(d, now)) return Level.Waiting;
         }
         return Level.Ok;
     }
+
+    /// <summary>
+    /// Another computer hasn't written into this folder for days: it most likely syncs into another folder (in December
+    /// 2026 the work PC's account pointed at another Google Drive for four weeks and nothing came across – unnoticed).
+    /// </summary>
+    public static readonly TimeSpan SilentAfter = TimeSpan.FromDays(3);
+    public static bool Silent(BoardStore.DeviceSync d, DateTime now) => d.FileTime is { } ft && now - ft > SilentAfter;
 
     static string Time(DateTime? t) => t is { } v ? (v.Date == DateTime.Today ? v.ToString("HH:mm:ss") : v.ToString("ddd d MMM HH:mm", L.Culture)) : "—";
 
@@ -74,6 +82,9 @@ sealed class SyncIndicator
             sb.Append('\n').Append(L.F("{0}: scalono {1}", d.Computer, Time(d.Merged ?? d.Read)));
             if (d.Merged != null && d.Changes != null) sb.Append(" (").Append(d.Changes).Append(')');
             if (d.Problem != null) sb.Append("  ⚠ ").Append(d.Problem);
+            if (Silent(d, DateTime.Now) && d.FileTime is { } ft)
+                sb.Append('\n').Append("  ⚠ ").Append(L.F("nic tu nie zapisał od {0} dni – sprawdź na nim folder konta (Ustawienia → Konta), może zapisuje gdzie indziej",
+                    (int)(DateTime.Now - ft).TotalDays));
         }
         if (st.ClockAhead != null) sb.Append("\n⚠ ").Append(L.T("zegar innego komputera spieszy się"));
         if (st.Conflicts.Count > 0)

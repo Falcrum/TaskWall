@@ -176,6 +176,7 @@ static partial class L
     /// <summary>Sync status indicator and save / sync messages.</summary>
     static readonly (string Pl, string En)[] WorkSync =
     {
+        ("nic tu nie zapisał od {0} dni – sprawdź na nim folder konta (Ustawienia → Konta), może zapisuje gdzie indziej", "hasn't written here for {0} days – check the account's folder on it (Settings → Accounts), it may be saving elsewhere"),
         // updates from GitHub's releases
         ("Jest nowsza wersja {0} (GitHub).", "A newer version {0} is out (GitHub)."),
         ("Na GitHubie jest już wersja {0}, ale jeszcze bez instalatora (wydanie powstaje samo kilka minut po wysłaniu kodu).", "GitHub already has version {0}, but no installer for it yet (the release builds itself a few minutes after the code is pushed)."),
