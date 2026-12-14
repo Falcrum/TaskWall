@@ -14,6 +14,8 @@ namespace TaskWall;
 ///   --data &lt;folder&gt;     use this data folder for this run only
 ///   --topmost            keep windows above everything (for screenshots)
 ///   --open settings | --open import=&lt;file&gt;
+///   --open notes | notes-numbers | notes-browser (the list of all notes) | notes-type --keys "…" (typed into the notes,
+///                        result in &lt;data&gt;\notes-type.txt – see NotesEditor.DevType)
 ///   --shot &lt;dir&gt; [--exit] capture every app window to PNG after start-up
 /// </summary>
 static class Dev
@@ -67,6 +69,34 @@ static class Dev
         else if (open is "notes" or "notes-numbers") App.Current.Dispatcher.BeginInvoke(() => App.Board?.DevNotes(
             "## Lista\n1. Test\n   1. Text\n   2. Text\n2. Test2\n   1. Text\n      1. Głębiej\n3. Test3\n- [ ] Test\n  - [x] Text\n    - [ ] Głębiej\n- [ ] Test2\n\n- Test\n  - Text\n    - Głębiej\n      - Najgłębiej\n- Test2\n\nZwykły **tekst** z `kodem` i [linkiem](https://example.com).",
             open == "notes-numbers"), DispatcherPriority.ApplicationIdle);
+        else if (open == "notes-type") // the day view, then --keys typed into its notes (WPF's input events, see NotesEditor.DevType): <data>\notes-type.txt
+            App.Current.Dispatcher.BeginInvoke(() =>
+            {
+                App.Board?.ShowDay();
+                var t = new DispatcherTimer { Interval = TimeSpan.FromSeconds(2) };
+                t.Tick += (_, _) =>
+                {
+                    t.Stop();
+                    var result = NotesEditor.DevType(Arg("--keys") ?? "");
+                    if (Arg("--data") is { } dir) File.WriteAllText(Path.Combine(dir, "notes-type.txt"), result);
+                };
+                t.Start();
+            }, DispatcherPriority.ApplicationIdle);
+        else if (open == "notes-browser") // the day view with the list of all notes open (a dev data folder without notes gets a few)
+            App.Current.Dispatcher.BeginInvoke(() =>
+            {
+                if (Arg("--data") != null && (App.Store.Data.Notes ?? new()).Count == 0)
+                {
+                    App.Store.SetNote(Days.Key(DateTime.Today), "# Plan dnia\n- [x] Przegląd PR\n- [ ] Spotkanie z zespołem\n\nPamiętać o **raporcie**.");
+                    App.Store.SetNote(Days.Key(DateTime.Today.AddDays(-1)), "Retro sprintu\n1. Co poszło dobrze\n2. Co poprawić\n   1. Szybsze review");
+                    App.Store.SetNote(Days.Key(DateTime.Today.AddDays(-6)), "## Zakupy\n- mleko\n- chleb\n- kawa ziarnista");
+                    App.Store.SetNote(Days.Key(DateTime.Today.AddDays(-40)), "Pomysły na **prezenty** dla rodziny: książka, gra planszowa, `kubek`.");
+                }
+                App.Board?.ShowDay();
+                var t = new DispatcherTimer { Interval = TimeSpan.FromSeconds(1.5) };
+                t.Tick += (_, _) => { t.Stop(); NotesEditor.DevBrowser(); };
+                t.Start();
+            }, DispatcherPriority.ApplicationIdle);
         else if (open == "repeat-mark") App.Current.Dispatcher.BeginInvoke(() => RepeatWindow.ForMark(App.Store, null, DateTime.Today, "HO"), DispatcherPriority.ApplicationIdle);
         else if (open == "alarm") App.Current.Dispatcher.BeginInvoke(() => AlarmWindow.Edit(App.Store, null, DateTime.Today.AddDays(1)), DispatcherPriority.ApplicationIdle);
         else if (open == "ring-soon") // a real alarm for the next full minute (goes through the timer)
@@ -602,6 +632,14 @@ static class Dev
             var typedLists = new[] { NotesEditor.TypeTest("- a\n\u0003b\n\u0004c"), NotesEditor.TypeTest("1. a\n\u0003b\n\nc"), NotesEditor.TypeTest("[] a\n\u0003b") };
             Check("notes: Enter continues a list at its level, Tab / Shift+Tab move an item in and out, an empty item steps out",
                 typedLists[0] == "- a\n  - b\n- c" && typedLists[1] == "1. a\n   1. b\n2. c" && typedLists[2] == "- [ ] a\n  - [ ] b", string.Join(" || ", typedLists).Replace("\n", " | "));
+            string Cont(string line) => NotesEditor.SrcContinuation(line, out _) ?? "null";
+            var conts = new[] { Cont("- a"), Cont("  3. b"), Cont("- [x] c"), Cont("* d"), Cont("> e"), Cont("- "), Cont("1. "), Cont("zwykły"), Cont("1.5 kg"), Cont("-5 stopni") };
+            Check("notes (source): Enter continues a list / box / quote with the next mark, an empty item ends it, plain lines stay plain",
+                conts.SequenceEqual(new[] { "- ", "  4. ", "- [ ] ", "* ", "> ", "", "", "null", "null", "null" }), string.Join(" | ", conts));
+            var entry = NotesEditor.Entry("work", new DateTime(2026, 12, 14), "## **Plan** sprintu\n- [x] Przegląd\n- [ ] Retro z `zespołem`\n\n---\nKoniec");
+            Check("notes list: the first line without its marks is the title, the rest the preview, the boxes counted, the date searchable",
+                entry.Title == "Plan sprintu" && entry.Body == "Przegląd  ·  Retro z zespołem  ·  Koniec" && entry.Todos == 2 && entry.Done == 1
+                && entry.Search.Contains("zespolem") && entry.Search.Contains(L.En ? "december" : "grudnia"), $"{entry.Title} | {entry.Body} | {entry.Todos}/{entry.Done}");
             Check("notes: plain-text export without marks", NotesEditor.ToPlain("# Plan\n- [x] **zrobione**\n- lista\n[a](https://b.c)") == "PLAN\n====\n☑ zrobione\n• lista\na (https://b.c)");
             var whDir = Path.Combine(Path.GetTempPath(), "taskwall-wh-" + Guid.NewGuid().ToString("N"));
             var whStore = new BoardStore("work");
