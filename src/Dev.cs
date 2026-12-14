@@ -363,6 +363,21 @@ static class Dev
             var meet = new Alarm { Kind = "meeting", Day = "2026-10-07", Time = "10:00", End = "11:30", Remind = 10, Armed = noon.AddHours(-5) };
             Check("meeting: reminder 10 min before, 1,5 h counted", AlarmService.Due(meet, new DateTime(2026, 10, 7, 9, 50, 20)) == new DateTime(2026, 10, 7, 9, 50, 0)
                 && meet.Hours == 1.5 && AlarmService.Due(new Alarm { Kind = "meeting", Day = "2026-10-07", Time = "10:00", Armed = noon.AddHours(-5) }, noon) == null);
+            // flashing of a ringing item: its occurrence only, alarm 10 min, meeting to its end (≥ 10 min, ≤ 2 h), off when acknowledged
+            var ring = new DateTime(2026, 10, 7, 9, 50, 0);
+            var nightMeet = new Alarm { Kind = "meeting", Day = "2026-10-07", Time = "00:05", End = "00:20", Remind = 15, Repeat = "daily" };
+            var longMeet = new Alarm { Kind = "meeting", Day = "2026-10-07", Time = "10:00", End = "17:00", Remind = 10 };
+            AlarmFlash.Start(once, noon.Date.AddHours(12), noon);
+            AlarmFlash.Start(meet, ring, ring);
+            Check("flash: the ringing occurrence until acknowledged; alarm 10 min, meeting to its end, a long one ≤ 2 h, a reminder the evening before",
+                AlarmFlash.IsOn(once.Id, noon.Date, noon.AddMinutes(9)) && !AlarmFlash.IsOn(once.Id, noon.Date, noon.AddMinutes(11))
+                && !AlarmFlash.IsOn(once.Id, noon.Date.AddDays(1), noon) && AlarmFlash.IsOn(meet.Id, ring.Date, ring.AddMinutes(99))
+                && !AlarmFlash.IsOn(meet.Id, ring.Date, ring.AddMinutes(101)) && !AlarmFlash.IsOn("x", ring.Date, ring)
+                && AlarmFlash.Plan(longMeet, ring, ring).Until == ring.AddHours(2)
+                && AlarmFlash.Plan(nightMeet, new DateTime(2026, 10, 7, 23, 50, 0), new DateTime(2026, 10, 7, 23, 50, 0)) == (new DateTime(2026, 10, 8), new DateTime(2026, 10, 8, 0, 20, 0))
+                && AlarmFlash.Plan(new Alarm { Kind = "meeting", Day = "2026-10-07", Time = "10:00", End = "10:05", Remind = 0 }, ring.AddMinutes(10), ring.AddMinutes(10)).Until == ring.AddMinutes(20)
+                && ((Func<bool>)(() => { AlarmFlash.Stop(meet.Id); return !AlarmFlash.IsOn(meet.Id, ring.Date, ring); }))());
+            AlarmFlash.Reset();
             Check("dropped Notion title: '(9+)', ' | Notion', tag at the end → front",
                 ExternalDrop.CleanTitle("(9+) Woda w Tuathan | Notion") == "Woda w Tuathan" && ExternalDrop.KnownTags("[vfx] Woda") == "[VFX] Woda" && ExternalDrop.KnownTags("Woda #art") == "[ART] Woda");
 

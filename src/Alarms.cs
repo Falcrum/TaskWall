@@ -224,6 +224,7 @@ public sealed class AlarmToast : Window
         var toast = new AlarmToast(a, layer, at, snoozed);
         toast.Show();
         Sound(true);
+        AlarmFlash.Start(a, at); // its item on screen pulses until the toast goes
     }
 
     AlarmToast(Alarm a, string layer, DateTime at, bool snoozed)
@@ -293,6 +294,7 @@ public sealed class AlarmToast : Window
         Closed += (_, _) =>
         {
             Open.Remove(this);
+            AlarmFlash.Stop(_alarm.Id); // dismissed or snoozed: acknowledged
             Restack();
             if (Open.Count == 0) Sound(false);
         };
@@ -620,6 +622,7 @@ public sealed class AlarmWindow : DarkWindow
     public static void Edit(BoardStore store, Alarm? alarm = null, DateTime? day = null, bool meeting = false, string? title = null)
     {
         GlassWindow.EndOverlays();
+        if (alarm != null) AlarmFlash.Stop(alarm.Id); // opened: acknowledged
         new AlarmWindow(store, alarm, day, meeting, title).Show();
     }
 }

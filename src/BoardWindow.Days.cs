@@ -668,6 +668,7 @@ public partial class BoardWindow
         if (!a.Once) tb.Inlines.Add(new Run("  ↻") { Foreground = Res("FgFaint") });
         row.Child = tb;
         if (a.IsMeeting) MarkOverlap(row, tb, date, at, endAt, a);
+        AlarmFlash.Attach(row, a, tail ? date.AddDays(-1) : date, color); // pulses while it rings
         row.MouseLeftButtonUp += (_, e) => { e.Handled = true; AlarmWindow.Edit(Store, a, tail ? date.AddDays(-1) : date); }; // the tail: its own day
         row.MouseRightButtonUp += (_, e) =>
         {
