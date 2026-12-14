@@ -1440,7 +1440,7 @@ public sealed class SettingsWindow : DarkWindow
         // one choice for folding done tasks into "✓ 3 zrobione": never, on past days, everywhere
         var fold = Combo(new[] { ("none", L.T("nie")), ("past", L.T("w minionych dniach")), ("all", L.T("we wszystkich dniach")) },
             S.CollapseDone ? "all" : S.FoldPastDone ? "past" : "none", k => { S.CollapseDone = k == "all"; S.FoldPastDone = k == "past"; App.Instance.ApplySettings(); });
-        var start = Combo(new[] { ("last", L.T("Ostatnio używany")), ("week1", L.T("1 tydzień")), ("week2", L.T("2 tygodnie")), ("month", L.T("Miesiąc")), ("day", L.T("Dzień")) },
+        var start = Combo(new[] { ("last", L.T("Ostatnio używany")), ("week1", L.T("Tygodnie: 1 tydzień")), ("week2", L.T("Tygodnie: 2 tygodnie")), ("month", L.T("Tygodnie: miesiąc")), ("day", L.T("Dzień")) },
             S.StartView is "week1" or "week2" or "month" or "day" ? S.StartView : "last", k => { S.StartView = k; SettingsStore.Save(S); }, 200);
         p.Children.Add(Group(L.T("Widok"), L.T("Co tablica pokazuje i od czego zaczyna."),
             Row(L.T("Widok przy starcie"), L.T("Widok, od którego tablica zaczyna po uruchomieniu programu."), start),

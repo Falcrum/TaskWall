@@ -38,7 +38,7 @@ public partial class BoardWindow : GlassWindow
     static ViewMode ParseView(string v) => v switch { "day" => ViewMode.Day, "week1" => ViewMode.Week1, "month" => ViewMode.Month, "year" => ViewMode.Year, "timeline" => ViewMode.Timeline, "report" => ViewMode.Report, _ => ViewMode.Week2 };
     static string ViewKey(ViewMode v) => v switch { ViewMode.Day => "day", ViewMode.Week1 => "week1", ViewMode.Month => "month", ViewMode.Year => "year", ViewMode.Timeline => "timeline", ViewMode.Report => "report", _ => "week2" };
     /// <summary>The view comes back on the next start – each board its own.</summary>
-    void SaveView(ViewMode v) { if (IsSecond) S.SecondView = ViewKey(v); else S.View = ViewKey(v); }
+    void SaveView(ViewMode v) { if (IsSecond) S.SecondView = ViewKey(v); else S.View = ViewKey(v); NoteWeeksZoom(v); }
     int _weekOffset;
     DateTime _monthFirst = new(DateTime.Today.Year, DateTime.Today.Month, 1);
     int _year = DateTime.Today.Year;
@@ -101,6 +101,7 @@ public partial class BoardWindow : GlassWindow
         Closed += (_, _) => { _dayTimer.Stop(); _trackTimer?.Stop(); _dayView?.StopTimers(); _timeline?.StopTimers(); };
         _syncFlash.Tick += (_, _) => { _syncFlash.Stop(); SyncText.Text = ""; };
         InitFeatures();
+        InitWeeksZoom();
         // the health watcher has no visual: it repaints the sync button's dot / tip and raises the brief "saved" message
         _syncHealth = new SyncIndicator();
         _syncHealth.Saved += () => FlashSync(SyncIndicator.Flash());
@@ -395,8 +396,8 @@ public partial class BoardWindow : GlassWindow
             ViewMode.Month => _monthFirst.Year == DateTime.Today.Year && _monthFirst.Month == DateTime.Today.Month ? DateTime.Today : _monthFirst,
             ViewMode.Day => _dayDate,
             ViewMode.Report => _reportView is { } rv && DateTime.Today >= rv.From && DateTime.Today < (rv.Month ? rv.From.AddMonths(1) : rv.From.AddDays(7)) ? DateTime.Today : _reportView?.From ?? DateTime.Today,
-            // into the day view and the report: today when it's on screen
-            _ => v is ViewMode.Day or ViewMode.Report && DateTime.Today >= FirstMonday && DateTime.Today < FirstMonday.AddDays(7 * WeekCount) ? DateTime.Today : FirstMonday.AddDays(3),
+            // today when it's on screen (a zoom of TYGODNIE keeps it in view), else the middle of the first week
+            _ => DateTime.Today >= FirstMonday && DateTime.Today < FirstMonday.AddDays(7 * WeekCount) ? DateTime.Today : FirstMonday.AddDays(3),
         };
         // the report opens on the week (from the month and the year views: the month) on screen, unless ShowReport chose it
         if (v == ViewMode.Report && !_reportChosen) ReportPane().Set(anchor, _view is ViewMode.Month or ViewMode.Year);
@@ -539,20 +540,10 @@ public partial class BoardWindow : GlassWindow
     });
 
     /// <summary>The top bar's range text for the timeline (it changes while dragging).</summary>
-    void AddTimelineRange()
-    {
-        var (from, to) = _timeline?.Visible ?? (DateTime.Today, DateTime.Today.AddDays(30));
-        RangeText.Inlines.Add(new Run(L.T("TIMELINE")) { FontWeight = FontWeights.Bold });
-        RangeText.Inlines.Add(new Run("   |   ") { Foreground = Res("FgFaint") });
-        var fmt = from.Year == to.Year ? "d MMM" : "d MMM yyyy";
-        RangeText.Inlines.Add(new Run($"{from.ToString(fmt, Pl)} – {to.ToString("d MMM yyyy", Pl)}".ToUpper(Pl)) { FontWeight = FontWeights.SemiBold, Foreground = Res("FgDim") });
-    }
-
     public void UpdateTimelineRange()
     {
         if (_view != ViewMode.Timeline) return;
-        RangeText.Inlines.Clear();
-        AddTimelineRange();
+        FillRange();
     }
 
     public void Rebuild()
@@ -674,9 +665,9 @@ public partial class BoardWindow : GlassWindow
         OverdueButton.Foreground = Tx(Color.FromRgb(0xF2, 0xA6, 0x5A));
 
         YearButton.Visibility = S.ShowYearButton ? Visibility.Visible : Visibility.Collapsed;
-        foreach (var (btn, mode) in new[] { (DayViewButton, ViewMode.Day), (OneWeekButton, ViewMode.Week1), (WeekViewButton, ViewMode.Week2), (MonthViewButton, ViewMode.Month), (YearButton, ViewMode.Year), (TimelineButton, ViewMode.Timeline), (ReportButton, ViewMode.Report) })
+        UpdateWeeksButton();
+        foreach (var (btn, on) in new[] { (DayViewButton, _view == ViewMode.Day), (WeeksButton, IsWeeksView(_view)), (YearButton, _view == ViewMode.Year), (TimelineButton, _view == ViewMode.Timeline), (ReportButton, _view == ViewMode.Report) })
         {
-            bool on = _view == mode;
             btn.Background = on ? B(Th.Ink(0x26)) : Brushes.Transparent;
             btn.Foreground = on ? Res("Fg") : Res("FgDim");
         }
@@ -698,48 +689,7 @@ public partial class BoardWindow : GlassWindow
         LayerButton.Foreground = Res("Fg");
         UpdateBacklogButton();
 
-        RangeText.Inlines.Clear();
-        switch (_view)
-        {
-            case ViewMode.Year:
-                RangeText.Inlines.Add(new Run(_year.ToString()) { FontWeight = FontWeights.Bold });
-                break;
-            case ViewMode.Timeline:
-                AddTimelineRange();
-                break;
-            case ViewMode.Report when _reportView is { } rv:
-                // T 44 | 26 paź – 1 lis   or   T 40–44 | PAŹDZIERNIK 2026
-                var rto = rv.Month ? rv.From.AddMonths(1).AddDays(-1) : rv.From.AddDays(6);
-                RangeText.Inlines.Add(new Run(rv.Month ? L.F("Tydz. {0}–{1}", WeekNo(rv.From), WeekNo(rto)) : L.F("Tydz. {0}", WeekNo(rv.From))) { FontWeight = FontWeights.Bold });
-                RangeText.Inlines.Add(new Run("   |   ") { Foreground = Res("FgFaint") });
-                RangeText.Inlines.Add(new Run(rv.Month ? rv.From.ToString("MMMM yyyy", Pl).ToUpper(Pl) : $"{rv.From.ToString("d MMM", Pl)} – {rto.ToString("d MMM", Pl)}") { FontWeight = FontWeights.SemiBold, Foreground = Res("FgDim") });
-                break;
-            case ViewMode.Day:
-                RangeText.Inlines.Add(new Run(L.F("Tydz. {0}", WeekNo(_dayDate))) { FontWeight = FontWeights.Bold });
-                RangeText.Inlines.Add(new Run("   |   ") { Foreground = Res("FgFaint") });
-                RangeText.Inlines.Add(new Run(AlarmWindow.DayTitle(_dayDate)) { FontWeight = FontWeights.SemiBold, Foreground = Res("FgDim") });
-                break;
-            case ViewMode.Month:
-            {
-                var first = Monday(_monthFirst);
-                var last = first.AddDays(7 * MonthRows() - 1);
-                RangeText.Inlines.Add(new Run(L.F("Tydz. {0}–{1}", WeekNo(first), WeekNo(last))) { FontWeight = FontWeights.Bold });
-                RangeText.Inlines.Add(new Run("   |   ") { Foreground = Res("FgFaint") });
-                RangeText.Inlines.Add(new Run(_monthFirst.ToString("MMMM yyyy", Pl).ToUpper(Pl)) { FontWeight = FontWeights.SemiBold, Foreground = Res("FgDim") });
-                break;
-            }
-            default:
-            {
-                // ‹ T 41–42 | 5 paź – 18 paź ›
-                var first = FirstMonday;
-                var last = first.AddDays(7 * WeekCount - 1);
-                var fmt = first.Year == DateTime.Today.Year && last.Year == DateTime.Today.Year ? "d MMM" : "d MMM yyyy";
-                RangeText.Inlines.Add(new Run(WeekCount == 2 ? L.F("Tydz. {0}–{1}", WeekNo(first), WeekNo(first.AddDays(7))) : L.F("Tydz. {0}", WeekNo(first))) { FontWeight = FontWeights.Bold });
-                RangeText.Inlines.Add(new Run("   |   ") { Foreground = Res("FgFaint") });
-                RangeText.Inlines.Add(new Run($"{first.ToString(fmt, Pl)} – {last.ToString(fmt, Pl)}".ToUpper(Pl)) { FontWeight = FontWeights.SemiBold, Foreground = Res("FgDim") });
-                break;
-            }
-        }
+        FillRange();
     }
 
     /// <summary>A task longer than a workday (8 h) is planned over the next workdays: 12 h → 2 days, 2d → 2 days.</summary>

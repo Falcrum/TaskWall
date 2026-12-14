@@ -1118,6 +1118,8 @@ public sealed class AppSettings
     public string View { get; set; } = "week2";
     /// <summary>The view the board opens on: "last" (the one used last, <see cref="View"/>), "week1", "week2", "month" or "day".</summary>
     public string StartView { get; set; } = "last";
+    /// <summary>The level of the TYGODNIE view used last: "week1", "week2" or "month" (it opens on it).</summary>
+    public string WeeksZoom { get; set; } = "week2";
     /// <summary>Screen device name (\\.\DISPLAY2); empty = primary.</summary>
     public string Monitor { get; set; } = "";
 

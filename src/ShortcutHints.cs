@@ -185,7 +185,7 @@ public partial class BoardWindow
     IEnumerable<(Button Button, string Keys)> ToolbarKeys() => new[]
     {
         (PrevButton, "←"), (NextButton, "→"), (TodayButton, "T"),
-        (DayViewButton, "1"), (OneWeekButton, "2"), (WeekViewButton, "3"), (MonthViewButton, "4"), (YearButton, "5"), (TimelineButton, "6"), (ReportButton, "7"),
+        (DayViewButton, "1"), (WeeksButton, "2 / 3 / 4"), (YearButton, "5"), (TimelineButton, "6"), (ReportButton, "7"),
         (SearchButton, "Ctrl+F"), (BacklogButton, "B"), (ArchiveButton, "A"), (LayerButton, "Ctrl+1/2"), (MaxButton, "F11"),
     };
 
@@ -195,7 +195,7 @@ public partial class BoardWindow
     {
         _toolbar = new[]
         {
-            PrevButton, NextButton, TodayButton, DayViewButton, OneWeekButton, WeekViewButton, MonthViewButton, YearButton, TimelineButton, ReportButton,
+            PrevButton, NextButton, TodayButton, DayViewButton, WeeksButton, YearButton, TimelineButton, ReportButton,
             OverdueButton, SearchButton, BacklogButton, ArchiveButton, SyncButton, AlarmButton, LayerButton, MoreButton, SettingsButton, MaxButton, HideButton,
         };
         var ring = FocusRing();

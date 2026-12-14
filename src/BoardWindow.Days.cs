@@ -184,9 +184,9 @@ public partial class BoardWindow
         line1.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
         line1.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
         line1.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
-        // the month with the number on the 1st of a month (and the board's first day in the week views): "1 gru · WTOREK"
-        bool withMonth = date.Day == 1 || (!compact && firstCol && firstRow);
-        string num = withMonth ? date.ToString("d MMM", Pl) : date.Day.ToString(), sep = withMonth ? " · " : " ";
+        // the month (the top bar shows it) only on the 1st of a month, where it changes: "1 GRU · WTOREK"; today never – "14 PONIEDZIAŁEK"
+        bool withMonth = date.Day == 1 && !isToday;
+        string num = withMonth ? date.ToString("d MMM", Pl).TrimEnd('.').ToUpper(Pl) : date.Day.ToString(), sep = withMonth ? " · " : " ";
         var nameText = new TextBlock { FontSize = 11.5, FontWeight = FontWeights.Bold, VerticalAlignment = VerticalAlignment.Center, TextWrapping = TextWrapping.NoWrap };
         var nameRun = new Run(sep + DayNameFull(date)) { Foreground = nameColor };
         nameText.Inlines.Add(new Run(num) { Foreground = numColor });

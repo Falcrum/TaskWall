@@ -40,9 +40,7 @@ public partial class BoardWindow
         _barCaptions = cap;
         TodayButton.Content = Icons.Labeled(Icons.Today(), L.T("DZIŚ"), cap);
         DayViewButton.Content = Icons.Labeled(Icons.Day(), L.T("DZIEŃ"), cap);
-        OneWeekButton.Content = Icons.Labeled(Icons.Week(), L.T("1 TYDZIEŃ"), cap);
-        WeekViewButton.Content = Icons.Labeled(Icons.TwoWeeks(), L.T("2 TYGODNIE"), cap);
-        MonthViewButton.Content = Icons.Labeled(Icons.Month(), L.T("MIESIĄC"), cap);
+        UpdateWeeksButton(); // its icon follows the zoom level
         YearButton.Content = Icons.Labeled(Icons.Year(), L.T("ROK"), cap);
         TimelineButton.Content = Icons.Labeled(Icons.Timeline(), "TIMELINE", cap);
         ReportButton.Content = Icons.Labeled(Icons.Report(), L.T("RAPORT"), cap);
@@ -1221,7 +1219,10 @@ public partial class BoardWindow
             };
             if (act != null) { e.Handled = true; act(); return; }
         }
-        // keyboard navigation (not while typing): ← → periods, T / Home today, 1–5 views, B backlog, A archive
+        // TYGODNIE: + / − (Ctrl too; Shift: the "+" of a main keyboard) zoom 1 week ↔ 2 weeks ↔ month
+        if (IsWeeksView(_view) && ZoomKey(e.Key) is { } zoom && Keyboard.Modifiers is ModifierKeys.None or ModifierKeys.Control or ModifierKeys.Shift)
+        { e.Handled = true; ZoomWeeks(zoom); return; }
+        // keyboard navigation (not while typing): ← → periods, T / Home today, 1–7 views (2 / 3 / 4: the levels of TYGODNIE), B backlog, A archive
         if (Keyboard.Modifiers == ModifierKeys.None)
         {
             Action? nav = e.Key switch
@@ -1308,7 +1309,6 @@ public partial class BoardWindow
     }
 
     void DayView_Click(object sender, RoutedEventArgs e) => SetView(ViewMode.Day);
-    void OneWeek_Click(object sender, RoutedEventArgs e) => SetView(ViewMode.Week1);
     void Hide_Click(object sender, RoutedEventArgs e) => App.Instance.SetBoardHidden(true);
     void Max_Click(object sender, RoutedEventArgs e) => ToggleMax();
 
@@ -1331,8 +1331,6 @@ public partial class BoardWindow
         MaxButton.Content = Icons.Maximize(S.BoardMax);
         MaxButton.ToolTip = S.BoardMax ? L.T("Tablica w swoim rozmiarze (F11)") : L.T("Tablica na cały ekran (F11)");
     }
-    void WeekView_Click(object sender, RoutedEventArgs e) => SetView(ViewMode.Week2);
-    void MonthView_Click(object sender, RoutedEventArgs e) => SetView(ViewMode.Month);
     void Year_Click(object sender, RoutedEventArgs e) => SetView(ViewMode.Year);
     void Timeline_Click(object sender, RoutedEventArgs e) => SetView(ViewMode.Timeline);
     void Report_Click(object sender, RoutedEventArgs e) => SetView(ViewMode.Report);

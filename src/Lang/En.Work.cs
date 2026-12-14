@@ -31,8 +31,8 @@ static partial class L
         ("Pokaż wszystkie zadania tego dnia", "Show all of the day's tasks"),
         ("+{0} więcej", "+{0} more"),
         ("Zwiń listę", "Fold the list"),
-        ("Tydz. {0}", "Wk {0}"),
-        ("Tydz. {0}–{1}", "Wk {0}–{1}"),
+        ("Tydzień {0}", "Week {0}"),
+        ("Tygodnie {0}–{1}", "Weeks {0}–{1}"),
     };
 
     /// <summary>The notes editor.</summary>
@@ -84,7 +84,7 @@ static partial class L
         // the shortcut hints (Ctrl held)
         ("Paleta komend – wszystkie akcje", "Command palette – every action"),
         ("Szukaj wszędzie", "Search everywhere"),
-        ("Widoki: dzień, tydzień, 2 tygodnie, miesiąc, rok, timeline, raport", "Views: day, week, 2 weeks, month, year, timeline, report"),
+        ("Widoki: dzień, tygodnie (2: 1 tydzień, 3: 2 tygodnie, 4: miesiąc), rok, timeline, raport", "Views: day, weeks (2: 1 week, 3: 2 weeks, 4: month), year, timeline, report"),
         ("Poprzedni / następny okres", "Previous / next period"),
         ("Backlog / archiwum", "Backlog / archive"),
         ("Wybierz zadanie", "Pick a task"),
