@@ -46,27 +46,60 @@ sealed class BarPanel : GlassWindow
     /// <summary>Stays open after all (the click that took the focus was for this panel: another stack in it).</summary>
     public void KeepOpen() => _closeSoon.Stop();
 
+    /// <summary>Open and not on its way out.</summary>
+    public bool IsOpen => IsVisible && !_fading;
+
     /// <summary>Closed softly: fading and sinking a little towards the bar.</summary>
     public void FadeOut()
     {
         _closeSoon.Stop();
         if (!IsVisible || _fading) return;
-        if (!Anim.On) { Hide(); return; }
         _fading = true;
+        int gen = ++_gen;
+        if (!Anim.On) { HideBlank(gen); return; }
         var fade = new System.Windows.Media.Animation.DoubleAnimation(1, 0, TimeSpan.FromMilliseconds(140)) { EasingFunction = new System.Windows.Media.Animation.QuadraticEase { EasingMode = System.Windows.Media.Animation.EasingMode.EaseIn } };
-        fade.Completed += (_, _) =>
-        {
-            _fading = false;
-            Hide();
-            FrameElement.BeginAnimation(OpacityProperty, null);
-            FrameElement.Opacity = 1;
-        };
+        fade.Completed += (_, _) => { if (gen == _gen) HideBlank(gen); };
         FrameElement.BeginAnimation(OpacityProperty, fade);
         var scale = new ScaleTransform(1, 1);
         FrameElement.RenderTransform = scale;
         var shrink = new System.Windows.Media.Animation.DoubleAnimation(1, 0.96, TimeSpan.FromMilliseconds(140));
         scale.BeginAnimation(ScaleTransform.ScaleXProperty, shrink);
         scale.BeginAnimation(ScaleTransform.ScaleYProperty, shrink);
+    }
+
+    /// <summary>Gone at once (a search result run, dev checks), without the fade.</summary>
+    public void HideNow()
+    {
+        _closeSoon.Stop();
+        if (!IsVisible || _fading) return;
+        _fading = true;
+        HideBlank(++_gen);
+    }
+
+    /// <summary>Opened or closed so far: a late fade's end or hide must not touch a panel opened again meanwhile.</summary>
+    int _gen;
+
+    /// <summary>
+    /// Hidden only once an empty frame has been drawn. A transparent window keeps the last picture it showed and puts it back
+    /// on screen the moment it is shown again: hidden with the panel still on it (a click on the speaker that closed it, or a
+    /// fade whose last frame was not drawn yet), the next open flashed the old panel and then played the opening over it –
+    /// the opening seen twice.
+    /// </summary>
+    void HideBlank(int gen)
+    {
+        FrameElement.BeginAnimation(OpacityProperty, null);
+        FrameElement.Opacity = 0;
+        int frames = 0;
+        EventHandler? step = null;
+        step = (_, _) =>
+        {
+            if (gen != _gen) { CompositionTarget.Rendering -= step; return; }
+            if (++frames < 3) return; // the empty frame rendered and on screen
+            CompositionTarget.Rendering -= step;
+            _fading = false;
+            Hide();
+        };
+        CompositionTarget.Rendering += step;
     }
 
     /// <summary>Just closed by the click that would open it again.</summary>
@@ -102,8 +135,11 @@ sealed class BarPanel : GlassWindow
             return;
         }
         _content.Child = content;
+        _gen++; // a fade or a hide under way is over: open again
         _fading = false;
         FrameElement.BeginAnimation(OpacityProperty, null);
+        FrameElement.Opacity = Anim.On ? 0 : 1; // empty until the opening starts
+        FrameElement.RenderTransform = Transform.Identity;
         Place();
         App.Instance.PaintGlass(this);
         ShowActivated = activate;
@@ -209,7 +245,8 @@ sealed class VolumeButton : Button
         VerticalAlignment = VerticalAlignment.Center;
         Volume.Changed += OnVolume;
         Volume.DeviceChanged += OnDevice;
-        Click += (_, _) => { if (_panel.IsVisible || _panel.JustClosed) { _panel.Hide(); return; } OpenPanel(); };
+        // open: closed softly (see BarPanel.HideBlank); closing or just closed by this very click: left shut
+        Click += (_, _) => { if (_panel.IsOpen) _panel.FadeOut(); else if (!_panel.IsVisible && !_panel.JustClosed) OpenPanel(); };
         MouseUp += (_, e) => { if (e.ChangedButton == MouseButton.Middle) { Volume.Muted = !Volume.Muted; e.Handled = true; } };
         PreviewMouseWheel += (_, e) => { if (Volume.Level is { } l) Volume.Level = l + Math.Sign(e.Delta) * 0.02; e.Handled = true; };
         Show();
@@ -321,7 +358,7 @@ sealed class NetworkButton : Button
         _signal.Tick += (_, _) => Refresh();
         NetworkChange.NetworkAddressChanged += OnAddress;
         NetworkChange.NetworkAvailabilityChanged += OnAvailability;
-        Click += (_, _) => { if (_panel.IsVisible || _panel.JustClosed) { _panel.Hide(); return; } Refresh(); OpenPanel(); };
+        Click += (_, _) => { if (_panel.IsOpen) _panel.FadeOut(); else if (!_panel.IsVisible && !_panel.JustClosed) { Refresh(); OpenPanel(); } };
         Refresh();
     }
 

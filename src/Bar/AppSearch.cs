@@ -250,7 +250,7 @@ sealed class AppSearch
     void RunAt(int i)
     {
         if (i < 0 || i >= _results.Count) return;
-        _panel.Hide();
+        _panel.HideNow();
         try { _results[i].Run(); } catch (Exception ex) { Log.Error("search run", ex); }
     }
 

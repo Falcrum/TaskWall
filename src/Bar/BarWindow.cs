@@ -389,7 +389,7 @@ public sealed class BarWindow : GlassWindow
             b.RaiseEvent(new RoutedEventArgs(System.Windows.Controls.Primitives.ButtonBase.ClickEvent));
             var open = Application.Current.Windows.OfType<BarPanel>().FirstOrDefault(p => p.IsVisible);
             Log.Error($"dev panel {b.GetType().Name}: open {open != null}, {open?.PhysicalRect.X},{open?.PhysicalRect.Y} {open?.PhysicalRect.Width}x{open?.PhysicalRect.Height}, bar frame {FrameRect.X},{FrameRect.Y} {FrameRect.Width}x{FrameRect.Height}");
-            open?.Hide();
+            open?.HideNow();
         }
     }
 
@@ -612,17 +612,32 @@ public sealed class BarWindow : GlassWindow
             if (hwnd == IntPtr.Zero) return;
             bool start = IsStart(hwnd);
             if (_startFront && !start) _startClosedAt = DateTime.Now;
+            if (start) StartMonitor = MonitorOf(hwnd);
             _startFront = start;
         };
         _startHook = Native.SetWinEventHook(0x0003, 0x0003, IntPtr.Zero, _startProc, 0, 0, Native.WINEVENT_OUTOFCONTEXT);
         Closed += (_, _) => { if (_startHook != IntPtr.Zero) Native.UnhookWinEvent(_startHook); _startHook = IntPtr.Zero; };
     }
 
-    /// <summary>The Start button: opens Start, or – when this very click just closed it – leaves it shut (like the taskbar's button).</summary>
+    /// <summary>The monitor Start was last seen on (in front), whichever bar saw it.</summary>
+    static IntPtr StartMonitor;
+
+    /// <summary>
+    /// The Start button: opens Start on this bar's monitor, or – when it is open here, or this very click just closed it – leaves
+    /// it shut (like the taskbar's button). Open on another monitor: it comes over here.
+    /// </summary>
     void ToggleStart()
     {
-        if (_startFront || (DateTime.Now - _startClosedAt).TotalMilliseconds < 500) { if (_startFront) Keys.Press(Keys.Escape); return; }
-        Keys.Press(Keys.LWin);
+        var here = MonitorHandle != IntPtr.Zero ? MonitorHandle : MonitorOf(Hwnd);
+        switch (StartLogic.Click(_startFront, (DateTime.Now - _startClosedAt).TotalMilliseconds, StartMonitor.ToInt64(), here.ToInt64()))
+        {
+            case StartClick.Close: Keys.Press(Keys.Escape); break;
+            case StartClick.Open:
+                // the Win key opens Start where Windows decides (the main monitor): the shell's launcher opens it on this one
+                if (!StartMenu.ShowOn(here)) Keys.Press(Keys.LWin);
+                else StartMonitor = here;
+                break;
+        }
     }
 
     // ---------- the tray's hidden icons ----------
