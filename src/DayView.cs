@@ -301,7 +301,7 @@ public sealed class DayView : Grid
 
     // ---------- the agenda ----------
 
-    sealed record Block(TimeSpan From, TimeSpan To, string Kind, object Source, bool Proposed, int Lane = 0, int Lanes = 1);
+    sealed record Block(TimeSpan From, TimeSpan To, string Kind, object Source, bool Proposed, int Lane = 0, int Lanes = 1, TimeSpan? Until = null);
 
     /// <summary>A working day has its regular hours; a weekend, holiday, company day off or leave only what was added by hand.</summary>
     bool HasRegularHours() => _host.Store().HasOwnHours(Key(_date)) || !(_date.DayOfWeek is DayOfWeek.Saturday or DayOfWeek.Sunday || DaysOff.Is(_date));
@@ -360,9 +360,9 @@ public sealed class DayView : Grid
         var breaks = store.Breaks(Key(_date));
         for (int i = 0; i < breaks.Count; i++) list.Add(new Block(breaks[i].Start, breaks[i].End, "break", new BreakRef(i, breaks[i]), false));
 
-        // side by side where they overlap – as drawn: a short block is at least a line high, so it may reach into the next one
-        var minLen = TimeSpan.FromHours((MinBlockH + 2) / HourH);
-        TimeSpan End(Block b) => b.To - b.From < minLen ? b.From + minLen : b.To;
+        // side by side only where the hours really overlap: a meeting until 12:00 and a task from 12:00 stand one under the other.
+        // A short block is still drawn a line high; the block right under it then starts under that line (Until = its start).
+        TimeSpan End(Block b) => b.To;
         var sorted = list.OrderBy(b => b.From).ThenByDescending(b => b.To).ToList();
         var result = new List<Block>();
         var cluster = new List<(Block B, int Lane)>();
@@ -384,6 +384,15 @@ public sealed class DayView : Grid
             clusterEnd = cluster.Max(x => End(x.B));
         }
         Close();
+        // a block right under a short one (it ends where this one starts, or a little before): remember where that one
+        // starts, so this one is drawn from under its one line (DrawBlock) instead of hiding it
+        var src = result.ToList();
+        for (int i = 0; i < result.Count; i++)
+        {
+            var b = result[i];
+            var above = src.Where(o => !ReferenceEquals(o.Source, b.Source) && o.To <= b.From && o.From < b.From).Select(o => o.From).DefaultIfEmpty(TimeSpan.MinValue).Max();
+            if (above != TimeSpan.MinValue) result[i] = b with { Until = above };
+        }
         return result;
     }
 
@@ -785,6 +794,12 @@ public sealed class DayView : Grid
     {
         double laneW = area / b.Lanes;
         double x = Gutter + b.Lane * laneW, y = Y(b.From), h = Math.Max(MinBlockH, Y(b.To) - Y(b.From) - 2);
+        if (b.Until is { } above && Y(above) + MinBlockH + 2 - y is > 0 and var under)
+        {
+            // the short block above is a line high and reaches past this one's start: start under it (the end stays)
+            y += under;
+            h = Math.Max(MinBlockH, h - under);
+        }
         var store = _host.Store();
         var card = new Border { Width = Math.Max(20, laneW - 4), Height = h, CornerRadius = new CornerRadius(4), BorderThickness = new Thickness(1), ClipToBounds = true };
         var stack = new StackPanel { Margin = new Thickness(8, 3, 6, 2) };
