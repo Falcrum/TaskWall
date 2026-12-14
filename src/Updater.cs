@@ -25,46 +25,98 @@ static class Updater
     public static string? Folder => App.Settings.Accounts.FirstOrDefault()?.Folder is { Length: > 0 } f ? f : null;
     public static string? SetupPath => Folder is { } f ? Path.Combine(f, FileName) : null;
 
-    public static Version? VersionOf(string path)
+    public static Version? VersionOf(string path) => Read(path).Version;
+
+    /// <summary>What lies at <paramref name="path"/>: nothing, an installer of a known version, or a file we can't read
+    /// (still syncing, an online-only placeholder that didn't download, locked) – never overwrite that one.</summary>
+    public static (bool Exists, Version? Version) Read(string path)
     {
         try
         {
-            if (!File.Exists(path)) return null;
+            if (!File.Exists(path)) return (false, null);
             var v = FileVersionInfo.GetVersionInfo(path).FileVersion;
-            return Version.TryParse(v, out var ver) ? ver : null;
+            return (true, Version.TryParse(v, out var ver) ? ver : null);
         }
-        catch { return null; }
+        catch (Exception ex) { Log.Error("read installer version " + path, ex); return (true, null); }
     }
+
+    /// <summary>Every account's data folder: computers can list their accounts in a different order, and the newer
+    /// installer may sit in any of them.</summary>
+    public static string[] Folders => App.Settings.Accounts.Select(a => a.Folder).Where(f => !string.IsNullOrWhiteSpace(f))
+        .Select(f => f!).Distinct(StringComparer.OrdinalIgnoreCase).ToArray();
+
+    /// <summary>When the last check ran and what it found (shown in Settings → Program).</summary>
+    public static DateTime? LastCheck { get; private set; }
+    public static string? LastResult { get; private set; }
 
     public static void Start()
     {
         if (Dev.Arg("--data") != null) return; // dev runs never update or publish
-        Timer.Tick += (_, _) => Check(askAgain: false);
+        Timer.Tick += (_, _) => _ = Check(manual: false);
         Timer.Start();
         // a moment after start: the cloud drive may still be mounting
         var once = new DispatcherTimer { Interval = TimeSpan.FromSeconds(45) };
-        once.Tick += (_, _) => { once.Stop(); Check(askAgain: false); };
+        once.Tick += (_, _) => { once.Stop(); _ = Check(manual: false); };
         once.Start();
     }
 
-    /// <summary>Newer installer in the folder → offer it; ours newer → put ours there.</summary>
-    public static async void Check(bool askAgain)
+    /// <summary>
+    /// Looks into every data folder now. A newer installer → offer it (on its own only once per version, from Settings
+    /// always); ours newer → leave ours in the first folder. <paramref name="manual"/>: the user pressed "Sprawdź" –
+    /// always say what was found.
+    /// </summary>
+    public static async Task Check(bool manual)
     {
-        var setup = SetupPath;
-        if (setup == null || _asking) return;
-        var theirs = await Task.Run(() => VersionOf(setup));
-        if (theirs != null && theirs > Mine)
+        if (_asking)
         {
-            if (!askAgain && App.Settings.SkippedUpdate == theirs.ToString()) return;
-            _asking = true;
-            try { Offer(setup, theirs); }
-            finally { _asking = false; }
+            if (manual) MessageBox.Show(L.T("Sprawdzanie aktualizacji już trwa."), "TaskWall");
+            return;
         }
-        else if (theirs == null || theirs < Mine)
-            await Publish(setup);
-        else if (askAgain)
-            MessageBox.Show(L.F("Masz najnowszą wersję ({0}).", Mine.ToString(3)), "TaskWall");
+        var folders = Folders;
+        if (folders.Length == 0)
+        {
+            Done(L.T("Brak folderu danych."));
+            if (manual) MessageBox.Show(L.T("Aktualizacje: brak folderu danych."), "TaskWall");
+            return;
+        }
+        _asking = true;
+        try
+        {
+            var found = await Task.Run(() => folders.Select(f => Path.Combine(f, FileName)).Select(p => (Path: p, Info: Read(p))).ToArray());
+            var newest = found.Where(x => x.Info.Version != null).OrderByDescending(x => x.Info.Version).FirstOrDefault();
+            if (newest.Info.Version is { } theirs && theirs > Mine)
+            {
+                Done(L.F("Jest nowsza wersja {0}.", theirs.ToString(3)));
+                if (!manual && App.Settings.SkippedUpdate == theirs.ToString()) return;
+                Offer(newest.Path, theirs);
+                return;
+            }
+            // nothing newer: keep the first folder's installer current for the other computers
+            var target = found[0];
+            string? published = null;
+            if (!target.Info.Exists || (target.Info.Version != null && target.Info.Version < Mine))
+                published = await Publish(target.Path);
+            else if (target.Info.Exists && target.Info.Version == null)
+                published = L.T("Pliku instalatora w folderze nie da się teraz odczytać (może jeszcze się synchronizuje) – zostawiam go.");
+            var msg = L.F("Masz najnowszą wersję ({0}).", Mine.ToString(3));
+            Done(msg);
+            if (manual)
+            {
+                var where = string.Join("\n", found.Select(x => "• " + x.Path + " – " + (!x.Info.Exists ? L.T("brak pliku")
+                    : x.Info.Version is { } v ? L.F("wersja {0}", v.ToString(3)) : L.T("nie da się odczytać"))));
+                MessageBox.Show(msg + "\n\n" + L.T("Sprawdzone foldery:") + "\n" + where + (published != null ? "\n\n" + published : ""), "TaskWall");
+            }
+        }
+        catch (Exception ex)
+        {
+            Log.Error("update check", ex);
+            Done(L.T("Sprawdzanie nie powiodło się."));
+            if (manual) MessageBox.Show(L.T("Nie udało się sprawdzić aktualizacji:") + "\n" + ex.Message, "TaskWall", MessageBoxButton.OK, MessageBoxImage.Warning);
+        }
+        finally { _asking = false; }
     }
+
+    static void Done(string result) { LastCheck = DateTime.Now; LastResult = result; }
 
     static void Offer(string setup, Version theirs)
     {
@@ -102,12 +154,13 @@ static class Updater
     /// Leaves this version's installer in the folder for the other computers – only from an installed, self-contained
     /// copy (the installed exe is the installer itself), never from a dev build or the small .NET-dependent exe.
     /// </summary>
-    static async Task Publish(string setup)
+    static async Task<string?> Publish(string setup)
     {
         try
         {
             var me = Environment.ProcessPath;
-            if (me == null || !Installer.IsRunningInstalled || new FileInfo(me).Length < 50_000_000) return;
+            if (me == null || !Installer.IsRunningInstalled || new FileInfo(me).Length < 50_000_000)
+                return L.T("Ta kopia nie jest zainstalowaną wersją z instalatora, więc nie zostawia go innym komputerom.");
             await Task.Run(() =>
             {
                 var tmp = setup + ".tmp"; // cloud clients skip *.tmp until it's renamed
@@ -115,7 +168,8 @@ static class Updater
                 File.Move(tmp, setup, true);
             });
             Log.Error($"published installer {Mine} to {setup}");
+            return L.F("Zostawiono instalator wersji {0} dla innych komputerów.", Mine.ToString(3));
         }
-        catch (Exception ex) { Log.Error("publish installer", ex); }
+        catch (Exception ex) { Log.Error("publish installer", ex); return L.T("Nie udało się zapisać instalatora w folderze:") + " " + ex.Message; }
     }
 }

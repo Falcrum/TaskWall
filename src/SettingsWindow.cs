@@ -1753,15 +1753,32 @@ public sealed class SettingsWindow : DarkWindow
         // updates through the cloud folder
         var setup = Updater.SetupPath;
         var shared = setup != null ? Updater.VersionOf(setup) : null;
-        var check = Btn(L.T("Sprawdź"), "SecondaryButton", (_, _) => Updater.Check(askAgain: true));
+        string UpdateHint() => (setup == null ? L.T("Brak folderu danych.")
+                : shared == null ? L.F("Brak instalatora w folderze danych ({0}). Zainstalowana kopia zapisuje go automatycznie.", setup)
+                : L.F("Instalator w folderze danych – wersja {0}. Komputery ze starszą wersją proponują aktualizację przy starcie.", shared.ToString(3)))
+            + (Updater.LastCheck is { } at ? "\n" + L.F("Ostatnie sprawdzenie: {0} – {1}", at.ToString("g"), Updater.LastResult ?? "") : "");
+        var updHint = HintText(UpdateHint())!;
+        Button check = null!;
+        check = Btn(L.T("Sprawdź"), "SecondaryButton", async (_, _) =>
+        {
+            // checks right now, in every data folder, and always answers
+            check.IsEnabled = false;
+            check.Content = L.T("Sprawdzam…");
+            try { await Updater.Check(manual: true); }
+            finally
+            {
+                check.Content = L.T("Sprawdź");
+                check.IsEnabled = true;
+                shared = setup != null ? Updater.VersionOf(setup) : null;
+                updHint.Text = UpdateHint();
+            }
+        });
         check.Margin = new Thickness(0);
         p.Children.Add(Group(L.T("Program"), L.T("Wersja, instalacja i aktualizacje."),
             Row(L.F("Wersja {0}", Installer.Version), installed
                 ? L.F("Zainstalowany w {0}. Odinstalujesz go stąd albo w Ustawieniach Windows → Aplikacje.", Installer.InstallDir)
                 : L.T("Ta kopia nie jest zainstalowana. Instalacja kopiuje program do folderu użytkownika, dodaje skrót w menu Start i wpis w „Aplikacje i funkcje” (bez uprawnień administratora)."), btn),
-            Row(L.T("Aktualizacje"), setup == null ? L.T("Brak folderu danych.")
-                : shared == null ? L.F("Brak instalatora w folderze danych ({0}). Zainstalowana kopia zapisuje go automatycznie.", setup)
-                : L.F("Instalator w folderze danych – wersja {0}. Komputery ze starszą wersją proponują aktualizację przy starcie.", shared.ToString(3)), check)));
+            RowWith(L.T("Aktualizacje"), updHint, check)));
 
         // backup: everything in one ZIP; restoring merges (the newer version of each task wins)
         var bRow = new StackPanel { Orientation = Orientation.Horizontal, HorizontalAlignment = HorizontalAlignment.Right };
