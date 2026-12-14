@@ -12,7 +12,7 @@ using System.Windows.Threading;
 namespace TaskWall;
 
 /// <summary>
-/// The top bar's period label (full names, a width that never changes while stepping through periods) and the TYGODNIE
+/// The top bar's period label (full names, last in its row so its length moves nothing) and the TYGODNIE
 /// view: one button for 1 week / 2 weeks / month, zoomed with Ctrl+wheel over the grid, + / − (Ctrl too) and 2 / 3 / 4.
 /// </summary>
 public partial class BoardWindow
@@ -93,62 +93,6 @@ public partial class BoardWindow
         _ => FirstMonday,
     };
 
-    /// <summary>Every label the views can show, a year either way (the timeline's: <paramref name="timeline"/>): the widest one sets the width.</summary>
-    static IEnumerable<(ViewMode View, DateTime At, bool Month)> RangeCandidates(bool timeline)
-    {
-        var today = DateTime.Today;
-        if (timeline)
-        {
-            for (int d = -380; d <= 380; d++) yield return (ViewMode.Timeline, today.AddDays(d), false);
-            yield break;
-        }
-        yield return (ViewMode.Year, new DateTime(today.Year, 1, 1), false);
-        for (int m = -14; m <= 14; m++)
-        {
-            var first = new DateTime(today.Year, today.Month, 1).AddMonths(m);
-            yield return (ViewMode.Month, first, false);
-            yield return (ViewMode.Report, first, true);
-        }
-        for (int d = -380; d <= 380; d++) yield return (ViewMode.Day, today.AddDays(d), false);
-        for (int w = -60; w <= 60; w++)
-            foreach (var v in new[] { ViewMode.Week1, ViewMode.Week2, ViewMode.Report })
-                yield return (v, Monday(today).AddDays(7 * w), false);
-    }
-
-    readonly Dictionary<string, double> _rangeWidths = new();
-
-    /// <summary>
-    /// The label's fixed width: the widest label of all the views (in this font, language and size), so the buttons after
-    /// it never move – stepping from day to day or week to week, or switching views. The timeline's span changes with its
-    /// zoom: its labels widen it only while it is on screen. Measured once (again on another day, font, language, DPI).
-    /// </summary>
-    double RangeMinWidth()
-    {
-        double dip = VisualTreeHelper.GetDpi(RangeText).PixelsPerDip;
-        var key = $"{L.En}|{RangeText.FontFamily}|{RangeText.FontSize}|{dip}|{DateTime.Today:yyyyMMdd}";
-        double Widest(bool timeline)
-        {
-            var k = key + (timeline ? "|T" + TimelineSpan() : "");
-            if (_rangeWidths.TryGetValue(k, out var w)) return w;
-            if (_rangeWidths.Count > 20) _rangeWidths.Clear();
-            var face = new Typeface(RangeText.FontFamily, FontStyles.Normal, FontWeights.Normal, FontStretches.Normal);
-            var perf = Dev.Has("--perf") ? System.Diagnostics.Stopwatch.StartNew() : null;
-            double max = 0;
-            foreach (var (v, at, month) in RangeCandidates(timeline))
-            {
-                var (main, _, period) = RangeLabel(v, at, month);
-                var text = main + (period != null ? RangeSep + period : "");
-                var ft = new FormattedText(text, Pl, FlowDirection.LeftToRight, face, RangeText.FontSize, Brushes.Black, dip);
-                ft.SetFontWeight(FontWeights.Bold, 0, main.Length);
-                if (period != null) ft.SetFontWeight(FontWeights.SemiBold, main.Length + RangeSep.Length, period.Length);
-                max = Math.Max(max, ft.WidthIncludingTrailingWhitespace);
-            }
-            if (perf != null) Log.Error($"perf range width{(timeline ? " (timeline)" : "")}: {perf.ElapsedMilliseconds} ms");
-            return _rangeWidths[k] = Math.Ceiling(max) + 2;
-        }
-        return _view == ViewMode.Timeline ? Math.Max(Widest(false), Widest(true)) : Widest(false);
-    }
-
     /// <summary>The label: "51   |   14 GRUDNIA – 20 GRUDNIA" (the week number alone, "Tydzień 51" in its tip).</summary>
     void FillRange()
     {
@@ -163,8 +107,8 @@ public partial class BoardWindow
             RangeText.Inlines.Add(new Run(period) { FontWeight = FontWeights.SemiBold, Foreground = Res("FgDim") });
         }
         RangeText.ToolTip = tip;
-        RangeText.TextAlignment = TextAlignment.Center;
-        RangeText.MinWidth = RangeMinWidth();
+
+        // its own width: last in the row, its length moves nothing
     }
 
     // ---------- TYGODNIE: 1 week ↔ 2 weeks ↔ month ----------
@@ -174,7 +118,9 @@ public partial class BoardWindow
     public static bool IsWeeksView(ViewMode v) => v is ViewMode.Week1 or ViewMode.Week2 or ViewMode.Month;
 
     /// <summary>The level TYGODNIE opens on: the last one used (Settings.WeeksZoom), or the start view's.</summary>
-    ViewMode _weeksZoom = IsWeeksView(ParseView(StartView)) ? ParseView(StartView) : IsWeeksView(ParseView(App.Settings.WeeksZoom)) ? ParseView(App.Settings.WeeksZoom) : ViewMode.Week2;
+    // (ParseView turns "last" into Week2: the start view counts only when it names a level)
+    ViewMode _weeksZoom = StartView is "week1" or "week2" or "month" ? ParseView(StartView)
+        : App.Settings.WeeksZoom is "week1" or "week2" or "month" ? ParseView(App.Settings.WeeksZoom) : ViewMode.Week2;
 
     // the wheel: notches add up to a step; after a switch a short pause (a free-spinning wheel doesn't run through all levels)
     const double ZoomStep = 120; // one notch of a normal wheel; a touchpad's small deltas fill it up

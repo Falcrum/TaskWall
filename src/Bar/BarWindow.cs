@@ -626,16 +626,18 @@ public sealed class BarWindow : GlassWindow
     /// The Start button: opens Start on this bar's monitor, or – when it is open here, or this very click just closed it – leaves
     /// it shut (like the taskbar's button). Open on another monitor: it comes over here.
     /// </summary>
-    void ToggleStart()
+    async void ToggleStart()
     {
         var here = MonitorHandle != IntPtr.Zero ? MonitorHandle : MonitorOf(Hwnd);
         switch (StartLogic.Click(_startFront, (DateTime.Now - _startClosedAt).TotalMilliseconds, StartMonitor.ToInt64(), here.ToInt64()))
         {
             case StartClick.Close: Keys.Press(Keys.Escape); break;
             case StartClick.Open:
-                // the Win key opens Start where Windows decides (the main monitor): the shell's launcher opens it on this one
-                if (!StartMenu.ShowOn(here)) Keys.Press(Keys.LWin);
-                else StartMonitor = here;
+                // the Win key opens Start where Windows decides (the main monitor): the shell's launcher opens it on this one.
+                // The launcher is Explorer's, across processes: never on the UI thread (a busy Explorer froze the board for good)
+                var shown = await StartMenu.ShowOnAsync(here);
+                if (shown == true) StartMonitor = here;
+                else if (shown == false) Keys.Press(Keys.LWin); // refused at once; null: still waiting – the Win key could open it twice
                 break;
         }
     }

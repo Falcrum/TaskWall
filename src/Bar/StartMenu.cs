@@ -56,8 +56,31 @@ static class StartMenu
         return shell.QueryService(ref service, ref iid, out var obj) == 0 ? obj as T : null;
     }
 
+    static int _busy;
+
+    /// <summary>
+    /// <see cref="ShowOn"/> on a thread of its own (the calls go to Explorer and wait for it): true shown, false refused (the
+    /// caller presses the Win key), null when Explorer hasn't answered within 2 s or a call is still under way – then nothing.
+    /// </summary>
+    public static async System.Threading.Tasks.Task<bool?> ShowOnAsync(IntPtr hmonitor)
+    {
+        if (System.Threading.Interlocked.CompareExchange(ref _busy, 1, 0) != 0) return null; // a hung call: not a second one
+        var done = new System.Threading.Tasks.TaskCompletionSource<bool>();
+        var t = new System.Threading.Thread(() =>
+        {
+            try { done.TrySetResult(ShowOn(hmonitor)); }
+            finally { System.Threading.Interlocked.Exchange(ref _busy, 0); }
+        }) { IsBackground = true, Name = "TaskWall start menu" };
+        t.SetApartmentState(System.Threading.ApartmentState.MTA);
+        t.Start();
+        var first = await System.Threading.Tasks.Task.WhenAny(done.Task, System.Threading.Tasks.Task.Delay(2000));
+        if (first == done.Task) return done.Task.Result;
+        Log.Error("start: Explorer's launcher hasn't answered for 2 s – left alone");
+        return null;
+    }
+
     /// <summary>Start opened on <paramref name="hmonitor"/>; false when the shell's service is not there or refused (the caller presses the Win key).</summary>
-    public static bool ShowOn(IntPtr hmonitor)
+    static bool ShowOn(IntPtr hmonitor)
     {
         if (hmonitor == IntPtr.Zero || Environment.OSVersion.Version.Build < 14393) return false;
         try

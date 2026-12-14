@@ -122,7 +122,7 @@ public sealed class DayView : Grid
         };
         Children.Add(At2(left, 0));
 
-        Children.Add(At2(new Border { Width = 1, Background = Res("Line"), HorizontalAlignment = HorizontalAlignment.Center }, 1));
+        AddSplitter();
 
         var right = _right;
         right.Children.Add(_notes); // its header shows the day (see Show)
@@ -159,6 +159,61 @@ public sealed class DayView : Grid
     public void StopTimers() => _clock.Stop();
 
     static UIElement At2(UIElement el, int col) { SetColumn(el, col); return el; }
+
+    // ---------- the split between the hours and the notebook: half and half, dragged by the line between them ----------
+
+    const double MinPane = 260;
+
+    /// <summary>The columns from <see cref="AppSettings.DayNotesShare"/> (the notebook's part of the width, 0.5 at first).</summary>
+    void ApplySplit()
+    {
+        bool notesLeft = App.Settings.DayNotesLeft;
+        double share = Math.Clamp(App.Settings.DayNotesShare is > 0 and < 1 ? App.Settings.DayNotesShare : 0.5, 0.15, 0.85);
+        ColumnDefinitions[0].Width = new GridLength(notesLeft ? share : 1 - share, GridUnitType.Star);
+        ColumnDefinitions[2].Width = new GridLength(notesLeft ? 1 - share : share, GridUnitType.Star);
+        ColumnDefinitions[0].MinWidth = MinPane;
+        ColumnDefinitions[2].MinWidth = MinPane;
+    }
+
+    /// <summary>The line between the two halves: a wider grip that shows on hover; a double click brings back half and half.</summary>
+    void AddSplitter()
+    {
+        var line = new Border { Width = 1, Background = Res("Line"), HorizontalAlignment = HorizontalAlignment.Center, IsHitTestVisible = false };
+        var grip = new Border { Width = 3, CornerRadius = new CornerRadius(1.5), Background = Res("AccentBrush"), HorizontalAlignment = HorizontalAlignment.Center, Opacity = 0, IsHitTestVisible = false };
+        var look = new Grid();
+        look.Children.Add(line);
+        look.Children.Add(grip);
+        var split = new GridSplitter
+        {
+            Width = 14, HorizontalAlignment = HorizontalAlignment.Stretch, VerticalAlignment = VerticalAlignment.Stretch,
+            ResizeBehavior = GridResizeBehavior.PreviousAndNext, ResizeDirection = GridResizeDirection.Columns,
+            Background = Brushes.Transparent, Focusable = false, Cursor = Cursors.SizeWE, ShowsPreview = false,
+            ToolTip = L.T("Przeciągnij, żeby zmienić szerokość notatnika · podwójne kliknięcie: po połowie"),
+        };
+        ToolTipService.SetInitialShowDelay(split, 600);
+        // straight in this grid (a splitter resizes its parent's columns); the look on top of it, untouchable, in the same cell
+        Children.Add(At2(split, 1));
+        Children.Add(At2(look, 1));
+        void Lit(bool on) => grip.Opacity = on ? 0.7 : 0;
+        split.MouseEnter += (_, _) => Lit(true);
+        split.MouseLeave += (_, _) => { if (!split.IsDragging) Lit(false); };
+        split.DragCompleted += (_, _) =>
+        {
+            if (!split.IsMouseOver) Lit(false);
+            double a = ColumnDefinitions[0].ActualWidth, b = ColumnDefinitions[2].ActualWidth;
+            if (a + b <= 0) return;
+            App.Settings.DayNotesShare = Math.Round((App.Settings.DayNotesLeft ? a : b) / (a + b), 3);
+            ApplySplit(); // stars again (the splitter leaves pixels): the share holds when the board is resized
+            SettingsStore.Save(App.Settings);
+        };
+        split.MouseDoubleClick += (_, e) =>
+        {
+            e.Handled = true;
+            App.Settings.DayNotesShare = 0.5;
+            ApplySplit();
+            SettingsStore.Save(App.Settings);
+        };
+    }
     static T At<T>(T el, double x, double y) where T : UIElement { Canvas.SetLeft(el, x); Canvas.SetTop(el, y); return el; }
 
     /// <summary>Shows a day (the board calls it on every rebuild).</summary>
@@ -174,10 +229,7 @@ public sealed class DayView : Grid
         _notesCard.Background = B(Th.Ink(Th.Light ? (byte)0x0D : (byte)0x09));
         _notesCard.BorderBrush = B(Th.Ink(Th.Light ? (byte)0x14 : (byte)0x0F));
         _notesCard.BorderThickness = new Thickness(1);
-        ColumnDefinitions[0].Width = new GridLength(notesLeft ? 2 : 3, GridUnitType.Star);
-        ColumnDefinitions[2].Width = new GridLength(notesLeft ? 3 : 2, GridUnitType.Star);
-        ColumnDefinitions[0].MinWidth = notesLeft ? 260 : 0;
-        ColumnDefinitions[2].MinWidth = notesLeft ? 0 : 260;
+        ApplySplit();
         _date = date.Date;
         _notes.ShowDay(_date); // "NOTATKI · 9 GRUDNIA · ŚRODA"
         _noteStore = _host.Store();

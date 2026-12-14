@@ -1223,6 +1223,8 @@ public sealed class AppSettings
     public string WorkEnd { get; set; } = "17:00";
     /// <summary>The day view: the notebook on the left, the line of hours on the right.</summary>
     public bool DayNotesLeft { get; set; }
+    /// <summary>The day view: the notebook's part of the width (dragged by the line between; 0.5 = half and half).</summary>
+    public double DayNotesShare { get; set; } = 0.5;
     /// <summary>The day view's line of hours: the whole 24 hours fit the height (false: the working hours do, the rest scrolls).</summary>
     public bool DayViewFullDay { get; set; }
     /// <summary>The notebook shows the Markdown source instead of the formatted text.</summary>

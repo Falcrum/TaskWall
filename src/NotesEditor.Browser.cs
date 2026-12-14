@@ -291,7 +291,8 @@ public sealed partial class NotesEditor
             var chip = new Button
             {
                 Style = (Style)Application.Current.Resources["IconButton"], Focusable = false, Padding = new Thickness(9, 2, 9, 3), Margin = new Thickness(0, 0, 6, 0),
-                Content = new TextBlock { FontSize = 11, Inlines = { new Run(App.AccountName(layer)) { FontWeight = FontWeights.SemiBold }, new Run("  " + count) { Foreground = Res("FgFaint") } } },
+                // the icon button's font is the icon font: the name in the text font
+                Content = new TextBlock { FontSize = 11, FontFamily = (FontFamily)Application.Current.Resources["UiFont"], Inlines = { new Run(App.AccountName(layer)) { FontWeight = FontWeights.SemiBold }, new Run("  " + count) { Foreground = Res("FgFaint") } } },
                 ToolTip = layer == App.Settings.Layer ? L.T("Notatki tego konta") : L.F("Notatki konta „{0}” – otwarcie przełącza konto", App.AccountName(layer)),
             };
             SetActive(chip, on);

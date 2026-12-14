@@ -91,15 +91,24 @@ sealed class BarPanel : GlassWindow
         FrameElement.Opacity = 0;
         int frames = 0;
         EventHandler? step = null;
-        step = (_, _) =>
+        // no frames (locked screen, display off): hidden anyway, else the panel stays "closing" and its button dead
+        var fallback = new System.Windows.Threading.DispatcherTimer { Interval = TimeSpan.FromMilliseconds(250) };
+        void Finish()
         {
-            if (gen != _gen) { CompositionTarget.Rendering -= step; return; }
-            if (++frames < 3) return; // the empty frame rendered and on screen
             CompositionTarget.Rendering -= step;
+            fallback.Stop();
+            if (gen != _gen) return;
             _fading = false;
             Hide();
+        }
+        step = (_, _) =>
+        {
+            if (gen != _gen) { Finish(); return; }
+            if (++frames >= 3) Finish(); // the empty frame rendered and on screen
         };
+        fallback.Tick += (_, _) => Finish();
         CompositionTarget.Rendering += step;
+        fallback.Start();
     }
 
     /// <summary>Just closed by the click that would open it again.</summary>

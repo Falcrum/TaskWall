@@ -374,6 +374,7 @@ static partial class L
         ("Źródło Markdown (czysty tekst ze znakami)", "Markdown source (plain text with the marks)"),
 
         // 0.59 – notes: the toolbar in groups, the header's actions, all notes
+        ("Przeciągnij, żeby zmienić szerokość notatnika · podwójne kliknięcie: po połowie", "Drag to change the notebook's width · double-click: half and half"),
         ("Wszystkie notatki", "All notes"),
         ("Dni z notatkami, od najnowszego – z wyszukiwaniem", "Days with notes, newest first – with search"),
         ("Eksportuj notatki", "Export notes"),
