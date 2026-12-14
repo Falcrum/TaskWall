@@ -760,6 +760,8 @@ public sealed class DayView : Grid
                 card.Cursor = Cursors.Hand;
                 card.ToolTip = $"{alarmName}\n{sub.Text}" + (a.Once ? "" : "\n" + a.RepeatLabel) + "\n" + L.T("Kliknij, żeby zmienić");
                 card.MouseLeftButtonUp += (_, e) => { e.Handled = true; _host.OpenAlarm(a, _date); };
+                // pulses while it rings (a tail from 00:00 belongs to yesterday's occurrence)
+                AlarmFlash.Attach(card, a, a.Occurs(_date) && b.From == a.TimeOfDay ? _date : _date.AddDays(-1), col);
                 break;
             case CalEvent ev:
                 card.Background = B(A(Violet, 0x22));

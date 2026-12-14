@@ -99,6 +99,7 @@ public sealed class TodayWindow : Window
             t.Inlines.Add(new Run(a.Text.Length > 0 ? a.Text : a.IsMeeting ? L.T("Spotkanie") : "Alarm"));
             var alarmRef = a;
             t.MouseLeftButtonUp += (_, _) => { Close(); AlarmWindow.Edit(Store, alarmRef, today); };
+            AlarmFlash.Attach(t, a, today, col.Color); // pulses while it rings
             _body.Children.Add(t);
         }
         // meetings
