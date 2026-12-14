@@ -30,9 +30,8 @@
                     <Border x:Name="ViewSwitch" CornerRadius="8" Background="{StaticResource Hover}" Padding="2" VerticalAlignment="Center">
                         <StackPanel Orientation="Horizontal">
                             <Button x:Name="DayViewButton" AutomationProperties.Name="Dzień" Style="{StaticResource BarIcon}" Click="DayView_Click" ToolTip="Dzień"/>
-                            <Button x:Name="OneWeekButton" AutomationProperties.Name="1 tydzień" Style="{StaticResource BarIcon}" Click="OneWeek_Click" ToolTip="1 tydzień"/>
-                            <Button x:Name="WeekViewButton" AutomationProperties.Name="2 tygodnie" Style="{StaticResource BarIcon}" Click="WeekView_Click" ToolTip="2 tygodnie"/>
-                            <Button x:Name="MonthViewButton" AutomationProperties.Name="Miesiąc" Style="{StaticResource BarIcon}" Click="MonthView_Click" ToolTip="Miesiąc"/>
+                            <!-- one view for 1 week / 2 weeks / month: Ctrl+wheel, + / − (src/BoardWindow.Weeks.cs) -->
+                            <Button x:Name="WeeksButton" AutomationProperties.Name="Tygodnie" Style="{StaticResource BarIcon}" Click="Weeks_Click" ToolTip="Tygodnie"/>
                             <Button x:Name="YearButton" AutomationProperties.Name="Rok" Style="{StaticResource BarIcon}" Click="Year_Click" ToolTip="Rok"/>
                             <Button x:Name="TimelineButton" AutomationProperties.Name="Timeline" Style="{StaticResource BarIcon}" Click="Timeline_Click" ToolTip="Timeline (6)"/>
                             <Button x:Name="ReportButton" AutomationProperties.Name="Raport" Style="{StaticResource BarIcon}" Click="Report_Click" ToolTip="Raport (7)"/>

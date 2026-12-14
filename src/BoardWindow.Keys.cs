@@ -136,7 +136,8 @@ public partial class BoardWindow
         ("Ctrl+F", L.T("Szukaj wszędzie")),
         ("Ctrl+Z", L.T("Cofnij")),
         ("F1", L.T("Skróty i pomoc")),
-        ("1 … 7", L.T("Widoki: dzień, tydzień, 2 tygodnie, miesiąc, rok, timeline, raport")),
+        ("1 … 7", L.T("Widoki: dzień, tygodnie (2: 1 tydzień, 3: 2 tygodnie, 4: miesiąc), rok, timeline, raport")),
+        ("+ / −", L.T("Tygodnie: przybliż / oddal (też Ctrl+kółko myszy)")),
         ("← →", L.T("Poprzedni / następny okres")),
         ("T", L.T("Dziś")),
         ("B / A", L.T("Backlog / archiwum")),
@@ -188,9 +189,14 @@ public partial class BoardWindow
         var go = L.T("Widok");
         list.Add(new(L.T("Dziś"), go, () => Today_Click(this, new RoutedEventArgs()), "T", Id: "today"));
         list.Add(new(L.T("Dzień"), go, () => SetView(ViewMode.Day), "1", Id: "view-day"));
-        list.Add(new(L.T("1 tydzień"), go, () => SetView(ViewMode.Week1), "2", Id: "view-week1"));
-        list.Add(new(L.T("2 tygodnie"), go, () => SetView(ViewMode.Week2), "3", Id: "view-week2"));
-        list.Add(new(L.T("Miesiąc"), go, () => SetView(ViewMode.Month), "4", Id: "view-month"));
+        list.Add(new(L.T("Tygodnie: 1 tydzień"), go, () => SetView(ViewMode.Week1), "2", Id: "view-week1"));
+        list.Add(new(L.T("Tygodnie: 2 tygodnie"), go, () => SetView(ViewMode.Week2), "3", Id: "view-week2"));
+        list.Add(new(L.T("Tygodnie: miesiąc"), go, () => SetView(ViewMode.Month), "4", Id: "view-month"));
+        if (IsWeeksView(_view))
+        {
+            list.Add(new(L.T("Tygodnie: przybliż"), go, () => ZoomWeeks(1), "+", Id: "zoom-in"));
+            list.Add(new(L.T("Tygodnie: oddal"), go, () => ZoomWeeks(-1), "−", Id: "zoom-out"));
+        }
         list.Add(new(L.T("Rok"), go, () => SetView(ViewMode.Year), "5", Id: "view-year"));
         list.Add(new("Timeline", go, () => SetView(ViewMode.Timeline), "6", Id: "view-timeline"));
         list.Add(new(L.T("Raport"), go, () => SetView(ViewMode.Report), "7", Id: "view-report"));

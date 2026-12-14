@@ -49,9 +49,9 @@ static partial class L
     /// <summary>Upper case the way the language does it (PAŹDZIERNIK / OCTOBER).</summary>
     public static string Up(string s) => s.ToUpper(Culture);
 
-    /// <summary>CZWARTEK 8 PAŹDZIERNIK / THURSDAY 8 OCTOBER (month in the nominative).</summary>
+    /// <summary>CZWARTEK 8 PAŹDZIERNIKA / THURSDAY 8 OCTOBER (a date: the month in the genitive).</summary>
     public static string LongDay(DateTime d) =>
-        Up($"{Culture.DateTimeFormat.GetDayName(d.DayOfWeek)} {d.Day} {Culture.DateTimeFormat.MonthNames[d.Month - 1]}");
+        Up($"{Culture.DateTimeFormat.GetDayName(d.DayOfWeek)} {d.ToString("d MMMM", Culture)}");
 
     /// <summary>Translates the static texts of a XAML tree (buttons, text blocks, tool tips) in place.</summary>
     public static void Tree(DependencyObject root)
