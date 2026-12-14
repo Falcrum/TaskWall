@@ -611,7 +611,7 @@ static class NotionSync
             if (t == null)
             {
                 if (Excluded(page)) continue;
-                store.Add(new TaskItem
+                var nt = new TaskItem
                 {
                     Id = "notion-" + page.Id.Replace("-", ""), // the same id on every computer: two PCs importing the same page merge into one task
                     Text = title, NotionTitle = title, NotionId = page.Id, Url = page.Url,
@@ -621,7 +621,9 @@ static class NotionSync
                     Testing = LooksInTests(page.Status) ? true : null,
                     Hold = LooksOnHold(page.Status) ? true : null,
                     NotionSource = link.Name.Length > 0 ? link.Name : null,
-                });
+                };
+                store.Add(nt);
+                nt.StampAsImported("notion"); // what Notion says is current; the rest yields to any hand edit made elsewhere
                 added++;
                 continue;
             }

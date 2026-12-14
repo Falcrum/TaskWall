@@ -245,6 +245,20 @@ public sealed class TaskItem : IJsonOnDeserialized
     /// <summary>An automatic change (carried on to today …): one tick newer only, so a real edit made elsewhere meanwhile still wins.</summary>
     public void Nudge() => StampAt(Modified.AddTicks(1));
 
+    /// <summary>
+    /// Made by an import (Notion), not by the user: every part but <paramref name="keep"/> counts as changed long ago, so the
+    /// same task placed, timed or estimated by hand on another computer wins the merge. Without it a computer that imported
+    /// the page later (it had never seen the task) put its backlog copy over the work PC's 12:00–17:30 on the day.
+    /// </summary>
+    public void StampAsImported(params string[] keep)
+    {
+        if (Sync?.At == null) return;
+        foreach (var k in TaskParts.Keys)
+            if (Array.IndexOf(keep, k) < 0) Sync.At[k] = Imported;
+    }
+    /// <summary>The part time of what an import set (older than any real edit).</summary>
+    public static readonly DateTime Imported = new(2000, 1, 1, 0, 0, 0, DateTimeKind.Utc);
+
     /// <summary>A task last stamped by a version before 0.56 (no part times, or the times of an older edit an older version kept).</summary>
     [JsonIgnore] public bool IsLegacy => Sync?.At == null || !Sync.At.TryGetValue("*", out var all) || all != Modified;
 
@@ -423,6 +437,17 @@ public static class TaskParts
     /// other's comes back as <paramref name="conflict"/> (the losing copy, kept by the caller); checklists changed on both
     /// keep every item. The result is the same whichever computer merges.
     /// </summary>
+    /// <summary>
+    /// <paramref name="x"/>'s part <paramref name="part"/> was set by a later import of a task <paramref name="other"/>
+    /// already had (made before 0.59.5 stamped imports as old): x was created after the other copy and the part hasn't
+    /// changed since. Then it yields, like <see cref="TaskItem.StampAsImported"/>; Notion's own fields stay current.
+    /// </summary>
+    static bool Reimported(TaskItem x, TaskItem other, int part)
+    {
+        if (Keys[part] == "notion" || x.NotionId == null || x.Created is not { } xc || other.Created is not { } oc || xc <= oc.AddMinutes(1)) return false;
+        return x.Sync?.At?.TryGetValue(Keys[part], out var at) == true && Math.Abs((at - xc).TotalSeconds) < 2;
+    }
+
     public static TaskItem Merge(TaskItem a, TaskItem b, TaskItem newer, out TaskItem? conflict)
     {
         conflict = null;
@@ -434,7 +459,7 @@ public static class TaskParts
         var joined = new List<int>(); // parts that got a value neither copy had: newer than both, so it stays
         for (int i = 0; i < Keys.Length; i++)
         {
-            DateTime ta = PartTime(a, i), tb = PartTime(b, i);
+            DateTime ta = Reimported(a, b, i) ? TaskItem.Imported : PartTime(a, i), tb = Reimported(b, a, i) ? TaskItem.Imported : PartTime(b, i);
             // the same time with different values (two first stamps of an older task): by the value itself, so a merge of
             // the merged copy with either one again picks the same
             var win = tb > ta ? b : ta > tb ? a : string.CompareOrdinal(Sig(b, i), Sig(a, i)) > 0 ? b : a;

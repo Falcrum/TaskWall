@@ -198,6 +198,28 @@ static class Dev
             var a = new BoardData(); a.Days["2026-10-06"] = new DayInfo { Mark = "HO", Modified = new DateTime(2026, 1, 1) };
             var b = new BoardData(); b.Days["2026-10-06"] = new DayInfo { Mark = "BŚU", Modified = new DateTime(2026, 1, 2) };
             Check("day marks merge (newer wins)", BoardStore.Merge(a, b).Days["2026-10-06"].Mark == "BŚU" && BoardStore.Merge(b, a).Days["2026-10-06"].Mark == "BŚU");
+            {
+                // a Notion page placed by hand on one PC (12:00–17:30), imported later on another that had never seen it (backlog):
+                // the hand placement wins both ways, the later import's Notion status stays; also for copies made before the fix
+                DateTime T(int h, int m) => new(2026, 12, 14, h, m, 0, DateTimeKind.Utc);
+                TaskItem Make(DateTime created, string? day, string? time, string? end, string status, DateTime stamp, bool fixedImport)
+                {
+                    var t = new TaskItem { Id = "notion-x", Text = "Fog", NotionId = "x", Status = status, Day = day, Time = time, End = end, Created = created, Modified = stamp };
+                    t.Sync = new TaskSync { At = TaskParts.Keys.ToDictionary(k => k, _ => stamp) };
+                    t.Sync.At["*"] = stamp;
+                    if (fixedImport) t.StampAsImported("notion");
+                    return t;
+                }
+                var work = Make(T(9, 35), "2026-12-14", "12:00", "17:30", "Do zrobienia", T(12, 18), false);
+                foreach (bool fixedImport in new[] { false, true })
+                {
+                    var home = Make(T(17, 25), null, null, null, "W toku", T(17, 25), fixedImport);
+                    var m1 = TaskParts.Merge(work, home, home, out _); var m2 = TaskParts.Merge(home, work, home, out _);
+                    Check($"a later Notion import yields to a hand placement elsewhere ({(fixedImport ? "stamped as imported" : "older copy")})",
+                        m1.Day == "2026-12-14" && m1.Time == "12:00" && m1.End == "17:30" && m1.Status == "W toku" && m2.Time == "12:00" && m2.Status == "W toku",
+                        $"{m1.Day} {m1.Time}-{m1.End} {m1.Status} / {m2.Time} {m2.Status}");
+                }
+            }
             // the week's lanes: the screenshot case – a task Mon–Wed, two Wed–Fri, one Tue–Fri; on Thursday the Mon–Wed
             // lane is free for the day's own tasks; a lane only for 2+ days; done folds only on the day it was finished
             var wk = new[] { "26", "27", "28", "29", "30" }.Select(d => "2026-10-" + d).ToArray();
