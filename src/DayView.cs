@@ -44,7 +44,6 @@ public sealed class DayView : Grid
 
     /// <summary>Dev screenshots: a sample note in the notebook (shown, not saved).</summary>
     public void DevNotes(string md, bool lineNumbers) { App.Settings.NotesLineNumbers = lineNumbers; _notes.Load(md, force: true); }
-    readonly TextBlock _notesTitle = new() { FontSize = 11, FontWeight = FontWeights.Bold, Margin = new Thickness(0, 0, 0, 6) };
     readonly DispatcherTimer _clock = new() { Interval = TimeSpan.FromMinutes(1) };
     DateTime _date = DateTime.Today;
     bool _menuOpen; // a task's menu is open: no redraw under it
@@ -126,9 +125,7 @@ public sealed class DayView : Grid
         Children.Add(At2(new Border { Width = 1, Background = Res("Line"), HorizontalAlignment = HorizontalAlignment.Center }, 1));
 
         var right = _right;
-        DockPanel.SetDock(_notesTitle, Dock.Top);
-        right.Children.Add(_notesTitle);
-        right.Children.Add(_notes);
+        right.Children.Add(_notes); // its header shows the day (see Show)
         // the notebook on a card a shade apart from the board, so it reads as a page to write on
         _notesCard.Child = right;
         Children.Add(At2(_notesCard, 2));
@@ -182,9 +179,7 @@ public sealed class DayView : Grid
         ColumnDefinitions[0].MinWidth = notesLeft ? 260 : 0;
         ColumnDefinitions[2].MinWidth = notesLeft ? 0 : 260;
         _date = date.Date;
-        // the day as on the board's day headers: the number first, then the full day name ("9 grudnia · ŚRODA")
-        _notesTitle.Text = L.Up(L.T("Notatki")) + "  ·  " + _date.ToString("d MMMM", BoardWindow.Pl) + " · " + L.Up(BoardWindow.Pl.DateTimeFormat.GetDayName(_date.DayOfWeek));
-        _notesTitle.Foreground = Res("FgDim");
+        _notes.ShowDay(_date); // "NOTATKI · 9 GRUDNIA · ŚRODA"
         _noteStore = _host.Store();
         _noteKey = Key(_date);
         _notes.Load(_noteStore.Note(_noteKey), force: newDay || newStore);

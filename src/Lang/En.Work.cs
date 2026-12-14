@@ -46,8 +46,6 @@ static partial class L
         ("↑ {0} wcześniej", "↑ {0} earlier"),
         ("↓ {0} później", "↓ {0} later"),
         ("Kliknij, żeby przewinąć", "Click to scroll there"),
-        // the notes toolbar
-        ("Więcej narzędzi", "More tools"),
     };
 
     /// <summary>Command palette, first-run guide, shortcut hints, accessibility.</summary>

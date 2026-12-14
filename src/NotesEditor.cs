@@ -26,8 +26,11 @@ namespace TaskWall;
 /// changes shape with the level, numbers that carry their parents' ("2.1", "2.1.3"). The same pass draws the line numbers in the
 /// gutter on the left (a button in the toolbar, like a code editor). WPF's own List was dropped: it could not number "2.1", put
 /// a paragraph's full spacing between items and kept check boxes out of the nesting.
+/// Around the text: a header (the day, all notes, export, clear), a toolbar in groups that wraps by whole groups when the
+/// panel is narrow (no overflow menu: what is rare lives in the right-click menu and on shortcuts), and a footer with the
+/// counts and a quiet save mark. The list of every day's note is in NotesEditor.Browser.cs.
 /// </summary>
-public sealed class NotesEditor : DockPanel
+public sealed partial class NotesEditor : DockPanel
 {
     readonly RichTextBox _box = new()
     {
@@ -40,8 +43,8 @@ public sealed class NotesEditor : DockPanel
         VerticalScrollBarVisibility = ScrollBarVisibility.Auto, Padding = new Thickness(0, 4, 4, 4), UndoLimit = 300, Visibility = Visibility.Collapsed,
     };
     readonly DispatcherTimer _save = new() { Interval = TimeSpan.FromMilliseconds(700) };
-    readonly List<(Button Button, bool Source)> _modeButtons = new();
-    readonly TextBlock _hint = new();
+    /// <summary>The footer's counts read the whole note: a moment after the last key, never on every key.</summary>
+    readonly DispatcherTimer _statusTimer = new() { Interval = TimeSpan.FromMilliseconds(300) };
     bool _loading;
     bool _source;
     string _last = "";
@@ -61,9 +64,16 @@ public sealed class NotesEditor : DockPanel
     Border? _hover;
     readonly Canvas _gutter = new() { ClipToBounds = true };
     readonly Border _gutterHost = new() { Margin = new Thickness(0, 0, 8, 0), BorderThickness = new Thickness(0, 0, 1, 0) };
-    /// <summary>Check boxes done / all and the words, at the end of the toolbar.</summary>
-    readonly TextBlock _status = new() { VerticalAlignment = VerticalAlignment.Center, Margin = new Thickness(10, 0, 4, 0), FontSize = 11 };
-    Button? _numbersButton;
+    /// <summary>Check boxes done / all and the words, in the footer.</summary>
+    readonly TextBlock _status = new() { VerticalAlignment = VerticalAlignment.Center, FontSize = 10.5, TextTrimming = TextTrimming.CharacterEllipsis };
+    /// <summary>The quiet save mark in the footer: a dot while typing, "✓ zapisano" (fading) once saved.</summary>
+    readonly TextBlock _saved = new() { VerticalAlignment = VerticalAlignment.Center, FontSize = 10.5, Margin = new Thickness(10, 0, 0, 0) };
+    bool _savedDot;
+    readonly TextBlock _title = new() { FontSize = 11, FontWeight = FontWeights.Bold, VerticalAlignment = VerticalAlignment.Center, TextTrimming = TextTrimming.CharacterEllipsis };
+    /// <summary>The editor with its toolbar and footer; hidden while the list of all notes is shown in its place.</summary>
+    readonly DockPanel _page = new();
+    DateTime _day = DateTime.Today;
+    Button? _numbersButton, _mdButton, _pagesButton;
     bool _marksQueued;
     static readonly FontFamily Mono = new("Cascadia Mono, Consolas, Courier New");
     static readonly FontFamily Symbols = new("Segoe UI Symbol");
@@ -97,40 +107,47 @@ public sealed class NotesEditor : DockPanel
         _src.FontFamily = Mono;
         _src.FontSize = Base - 0.5;
 
-        Children.Add(BuildToolbar());
+        Children.Add(BuildHeader());
+        _page.Children.Add(BuildToolbar());
+        var footer = BuildFooter();
+        SetDock(footer, Dock.Bottom);
+        _page.Children.Add(footer);
         var area = new Grid();
         area.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
         area.ColumnDefinitions.Add(new ColumnDefinition());
         _gutterHost.BorderBrush = Res("Line");
         _gutterHost.Child = _gutter;
         area.Children.Add(_gutterHost);
-        foreach (var el in new UIElement[] { _box, _src, _marks, _fx, _hint }) Grid.SetColumn(el, 1);
+        foreach (var el in new UIElement[] { _box, _src, _marks, _fx }) Grid.SetColumn(el, 1);
         area.Children.Add(_box);
         area.Children.Add(_src);
         area.Children.Add(_marks);
         area.Children.Add(_fx);
         _box.PreviewMouseMove += (_, e) => UpdateHover(e.GetPosition(_box));
         _box.MouseLeave += (_, _) => HideHover();
-        _hint.Text = L.T("Pisz tutaj…  # nagłówek, - lista, [] pole wyboru, **pogrubienie**");
-        _hint.Foreground = Res("FgFaint");
-        _hint.FontSize = Base - 0.5;
-        _hint.Margin = new Thickness(2, 6, 0, 0);
-        _hint.IsHitTestVisible = false;
-        _hint.TextWrapping = TextWrapping.Wrap;
-        area.Children.Add(_hint);
-        Children.Add(area);
+        _page.Children.Add(area);
+        var body = new Grid();
+        body.Children.Add(_page);
+        body.Children.Add(_browserHost);
+        Children.Add(body);
 
-        _box.TextChanged += (_, _) => { UpdateHint(); QueueMarks(); if (!_loading) { _dirty = true; _save.Stop(); _save.Start(); } };
-        _src.TextChanged += (_, _) => { UpdateHint(); QueueMarks(); if (!_loading) { _dirty = true; _save.Stop(); _save.Start(); } };
+        _box.TextChanged += (_, _) => Edited();
+        _src.TextChanged += (_, _) => Edited();
         // the marks and numbers follow the text: scrolling, a new width (wrapping), the caret's line (the gutter's bright number)
         foreach (var tb in new System.Windows.Controls.Primitives.TextBoxBase[] { _box, _src }) tb.AddHandler(ScrollViewer.ScrollChangedEvent, new ScrollChangedEventHandler((_, _) => QueueMarks()));
-        _src.SelectionChanged += (_, _) => QueueMarks();
+        _src.SelectionChanged += (_, _) => { QueueMarks(); QueueState(); };
         _src.PreviewKeyDown += OnSrcKey;
+        _src.PreviewTextInput += OnSrcText;
         area.SizeChanged += (_, _) => QueueMarks();
         _status.Foreground = Res("FgFaint");
+        _saved.Foreground = Res("FgFaint");
         _save.Tick += (_, _) => { _save.Stop(); Flush(); };
+        _statusTimer.Tick += (_, _) => { _statusTimer.Stop(); UpdateStatus(); };
         _box.PreviewKeyDown += OnKey;
-        _box.AddHandler(TextInputEvent, new TextCompositionEventHandler((_, e) => { if (e.Text is "*" or "_" or "~" or "`" or ")") InlineAuto(); }), true);
+        _box.PreviewTextInput += OnBoxText;
+        // a closing mark formats what it closes – once the character is in: WPF puts typed text in later when keys come fast
+        // (it queues them), so right here the line may not have it yet
+        _box.AddHandler(TextInputEvent, new TextCompositionEventHandler((_, e) => { if (e.Text is "*" or "_" or "~" or "`" or ")") Dispatcher.BeginInvoke(InlineAuto, DispatcherPriority.Background); }), true);
         _box.PreviewMouseLeftButtonDown += OnBoxMouseDown;
         // over a check box the arrow, not the text's I-beam: the editor's own handler sets the I-beam first (handled), this one
         // (handledEventsToo) overrides it only while the pointer is on the box
@@ -138,7 +155,7 @@ public sealed class NotesEditor : DockPanel
         {
             if (OverCheckBox(e.GetPosition(_box)) is not null) { e.Cursor = Cursors.Arrow; e.Handled = true; }
         }), true);
-        _box.SelectionChanged += (_, _) => { KeepCaretAfterCheck(); QueueMarks(); };
+        _box.SelectionChanged += (_, _) => { KeepCaretAfterCheck(); QueueMarks(); QueueState(); };
         _box.AddHandler(Hyperlink.RequestNavigateEvent, new RequestNavigateEventHandler((_, e) =>
         {
             try { System.Diagnostics.Process.Start(new System.Diagnostics.ProcessStartInfo(e.Uri.AbsoluteUri) { UseShellExecute = true }); } catch { }
@@ -148,202 +165,403 @@ public sealed class NotesEditor : DockPanel
         DataObject.AddCopyingHandler(_box, OnCopy);
         _box.LostKeyboardFocus += (_, _) => Flush();
         _src.LostKeyboardFocus += (_, _) => Flush();
+        // the right button: the clipboard, undo / redo and the rarer commands with their keys (nothing hidden behind a "⋯")
+        foreach (var tb in new Control[] { _box, _src })
+        {
+            tb.ContextMenu = new ContextMenu();
+            tb.ContextMenuOpening += (_, _) => FillContextMenu(tb.ContextMenu);
+        }
         SetMode(App.Settings.NotesSource, save: false);
     }
 
-    // ---------- toolbar: every feature has a button; in the Markdown mode the buttons write the marks ----------
-
-    // One row, always: what doesn't fit the width goes into the "⋯" menu at its end, the rarely used first (the rank: the
-    // higher, the sooner it goes); bold, the lists, the check box and undo (rank 0) always stay. Measured from the width
-    // there is, not at fixed breakpoints.
-    readonly FitRow _bar = new() { Orientation = Orientation.Horizontal, Margin = new Thickness(0, 0, 0, 6), ClipToBounds = true };
-
-    /// <summary>A row that asks for no width of its own: it takes the width it is given (the toolbar then fits itself into it).</summary>
-    sealed class FitRow : StackPanel
+    /// <summary>Typed into (or loaded): the marks follow at once, the counts a moment later, the save after a pause.</summary>
+    void Edited()
     {
-        protected override Size MeasureOverride(Size constraint) => new(0, base.MeasureOverride(constraint).Height);
+        QueueMarks();
+        QueueState();
+        _statusTimer.Stop();
+        _statusTimer.Start();
+        if (_loading) return;
+        _dirty = true;
+        _save.Stop();
+        _save.Start();
+        if (!_savedDot) ShowSaveMark(false);
     }
-    /// <summary>The toolbar's items in order: a button (its glyph and tip for the menu), a separator (Button null) or the status.</summary>
-    readonly List<(FrameworkElement El, Button? Button, string Glyph, string Tip, int Rank)> _tools = new();
-    readonly Dictionary<FrameworkElement, double> _toolWidth = new();
-    Button? _more;
-    double _fitWidth = -1;
-    string _fitStatus = "";
 
-    FrameworkElement BuildToolbar()
+    /// <summary>The day shown, in the header: "NOTATKI · 14 GRUDNIA · PONIEDZIAŁEK" (the day closes the list of all notes).</summary>
+    public void ShowDay(DateTime date)
     {
-        var bar = _bar;
-        SetDock(bar, Dock.Top);
-        // the ranks: what goes into the "⋯" menu first (higher sooner)
-        var ranks = new Dictionary<string, int>
-        {
-            ["↷"] = 30, ["🗑"] = 29, ["⤓"] = 28, ["H4"] = 27, ["H3"] = 26, ["¶"] = 25, ["#"] = 24, ["MD"] = 23, ["Aa"] = 22, ["H2"] = 21, ["H1"] = 20,
-            ["—"] = 18, ["{ }"] = 17, ["❝"] = 16, ["Tx"] = 15, ["</>"] = 14, ["S"] = 13, ["⇤"] = 12, ["⇥"] = 11, ["🔗"] = 10, ["I"] = 9,
-        };
-        Button Tool(string text, string tip, Action rich, Action? source, FontWeight? weight = null, FontStyle? style = null, TextDecorationCollection? deco = null, FontFamily? font = null, double size = 12)
-        {
-            var tb = new TextBlock { Text = text, FontFamily = font ?? (FontFamily)Application.Current.Resources["UiFont"], FontSize = size, FontWeight = weight ?? FontWeights.SemiBold, FontStyle = style ?? FontStyles.Normal, TextDecorations = deco };
-            var b = new Button { Style = (Style)Application.Current.Resources["IconButton"], Content = tb, ToolTip = tip, Padding = new Thickness(6, 2, 6, 3), Focusable = false, MinWidth = 24 };
-            ToolTipService.SetInitialShowDelay(b, 350);
-            b.Click += (_, _) =>
-            {
-                if (_source) { (source ?? (() => { }))(); _src.Focus(); }
-                else { rich(); _box.Focus(); }
-            };
-            bar.Children.Add(b);
-            _tools.Add((b, b, text, tip, ranks.TryGetValue(text, out var r) ? r : 0));
-            return b;
-        }
-        void Sep()
-        {
-            var sep = new Border { Width = 1, Height = 14, Margin = new Thickness(4, 0, 4, 0), Background = Res("Line"), VerticalAlignment = VerticalAlignment.Center };
-            bar.Children.Add(sep);
-            _tools.Add((sep, null, "", "", -1));
-        }
+        if (date.Date != _day && BrowserOpen) CloseBrowser(focusEditor: false);
+        _day = date.Date;
+        _shown = new WeakReference<NotesEditor>(this);
+        var pl = BoardWindow.Pl;
+        _title.Text = L.Up(L.T("Notatki")) + "  ·  " + L.Up(_day.ToString("d MMMM", pl)) + " · " + L.Up(pl.DateTimeFormat.GetDayName(_day.DayOfWeek));
+        _title.ToolTip = _day.ToString("dddd, d MMMM yyyy", pl);
+    }
 
-        // the two ways of writing
-        foreach (var (label, tip, src) in new[] { ("Aa", L.T("Tekst sformatowany (znaki Markdown od razu formatują tekst)"), false), ("MD", L.T("Źródło Markdown (czysty tekst ze znakami)"), true) })
-        {
-            var b = Tool(label, tip, () => { }, null, FontWeights.Bold, size: 11);
-            b.Click += (_, _) => SetMode(src, save: true);
-            _modeButtons.Add((b, src));
-        }
-        _numbersButton = Tool("#", L.T("Numery linii (jak w edytorze kodu)"), () => { }, null, FontWeights.SemiBold, size: 12);
-        _numbersButton.Click += (_, _) => ToggleLineNumbers();
-        UpdateNumbersButton();
-        Sep();
-        Tool("H1", L.T("Nagłówek 1  (# spacja, Ctrl+1)"), () => SetBlock("h1"), () => SrcPrefix("# "));
-        Tool("H2", L.T("Nagłówek 2  (## spacja, Ctrl+2)"), () => SetBlock("h2"), () => SrcPrefix("## "));
-        Tool("H3", L.T("Nagłówek 3  (### spacja, Ctrl+3)"), () => SetBlock("h3"), () => SrcPrefix("### "));
-        Tool("H4", L.T("Nagłówek 4  (#### spacja)"), () => SetBlock("h4"), () => SrcPrefix("#### "));
-        Tool("¶", L.T("Zwykły tekst  (Ctrl+0)"), () => SetBlock(null), () => SrcPrefix(""));
-        Sep();
-        Tool("B", L.T("Pogrubienie  (Ctrl+B, **tekst**)"), () => EditingCommands.ToggleBold.Execute(null, _box), () => SrcWrap("**"), FontWeights.Bold);
-        Tool("I", L.T("Kursywa  (Ctrl+I, *tekst*)"), () => EditingCommands.ToggleItalic.Execute(null, _box), () => SrcWrap("*"), FontWeights.Normal, FontStyles.Italic);
-        Tool("S", L.T("Przekreślenie  (Ctrl+Shift+S, ~~tekst~~)"), ToggleStrike, () => SrcWrap("~~"), FontWeights.Normal, null, TextDecorations.Strikethrough);
-        Tool("</>", L.T("Kod w tekście  (Ctrl+E, `tekst`)"), ToggleCode, () => SrcWrap("`"), FontWeights.Normal, null, null, Mono, 11);
-        Tool("🔗", L.T("Link  (Ctrl+K, [tekst](https://…))"), InsertLink, SrcLink, FontWeights.Normal, font: Symbols, size: 11);
-        Tool("Tx", L.T("Usuń formatowanie zaznaczenia"), () => _box.Selection.ClearAllProperties(), SrcStrip, FontWeights.Normal, null, TextDecorations.Strikethrough, size: 11);
-        Sep();
-        Tool("•", L.T("Lista  (- spacja, Ctrl+Shift+8)"), () => ToggleList("bullet"), () => SrcPrefix("- "));
-        Tool("1.", L.T("Lista numerowana  (1. spacja, Ctrl+Shift+7) – zagnieżdżona numeruje 2.1, 2.2 …"), () => ToggleList("number"), () => SrcPrefix("1. "));
-        Tool(Unchecked, L.T("Pole wyboru  ([] spacja, Ctrl+Shift+9; klik w pole albo Ctrl+Enter zaznacza)"), ToggleTodo, () => SrcPrefix("- [ ] "), FontWeights.Normal, font: Symbols, size: 13);
-        Tool("⇥", L.T("Wcięcie listy  (Tab)"), () => Indent(+1), () => SrcIndent(true), FontWeights.Normal, font: Symbols);
-        Tool("⇤", L.T("Mniejsze wcięcie  (Shift+Tab)"), () => Indent(-1), () => SrcIndent(false), FontWeights.Normal, font: Symbols);
-        Sep();
-        Tool("❝", L.T("Cytat  (> spacja)"), () => SetBlock("quote"), () => SrcPrefix("> "), FontWeights.Normal, font: Symbols);
-        Tool("{ }", L.T("Blok kodu  (``` + Enter)"), () => SetBlock("code"), () => SrcFence(), FontWeights.Normal, font: Mono, size: 11);
-        Tool("—", L.T("Linia oddzielająca  (--- + Enter)"), InsertDivider, () => SrcInsertLine("---"), FontWeights.Normal);
-        Sep();
-        Tool("↶", L.T("Cofnij  (Ctrl+Z)"), () => { if (_box.CanUndo) _box.Undo(); }, () => { if (_src.CanUndo) _src.Undo(); }, FontWeights.Normal, font: Symbols);
-        Tool("↷", L.T("Ponów  (Ctrl+Y)"), () => { if (_box.CanRedo) _box.Redo(); }, () => { if (_src.CanRedo) _src.Redo(); }, FontWeights.Normal, font: Symbols);
-        Sep();
-        var export = Tool("⤓", L.T("Eksportuj notatki do .md / .txt"), () => { }, null, FontWeights.Normal, font: Symbols);
-        export.Click += (_, _) => ExportClicked?.Invoke(export);
-        Tool("🗑", L.T("Wyczyść notatkę tego dnia (Ctrl+Z cofa)"), ClearAll, ClearAll, FontWeights.Normal, font: Symbols, size: 11);
-        _status.ToolTip = L.T("Pola wyboru zaznaczone / wszystkie i liczba słów. Alt+↑ / Alt+↓ przesuwa linię.");
-        bar.Children.Add(_status);
-        _tools.Add((_status, null, "", "", 19)); // the counts go before the headings
-        _more = new Button { Style = (Style)Application.Current.Resources["IconButton"], Content = new TextBlock { Text = "⋯", FontFamily = (FontFamily)Application.Current.Resources["UiFont"], FontSize = 13, FontWeight = FontWeights.Bold }, ToolTip = L.T("Więcej narzędzi"), Padding = new Thickness(6, 2, 6, 3), Focusable = false, MinWidth = 24, Visibility = Visibility.Collapsed };
-        ToolTipService.SetInitialShowDelay(_more, 350);
-        _more.Click += (_, _) => OverflowMenu();
-        bar.Children.Add(_more);
-        bar.SizeChanged += (_, e) => { if (Math.Abs(e.NewSize.Width - e.PreviousSize.Width) > 0.5) FitToolbar(); };
-        return bar;
+    // ---------- header, toolbar, footer ----------
+
+    /// <summary>The day and, on the right, the actions on the whole note: all notes, export, clear.</summary>
+    FrameworkElement BuildHeader()
+    {
+        var head = new DockPanel { Margin = new Thickness(0, 0, -4, 4), LastChildFill = true };
+        SetDock(head, Dock.Top);
+        _title.Foreground = Res("FgDim");
+        var actions = new StackPanel { Orientation = Orientation.Horizontal, VerticalAlignment = VerticalAlignment.Center, Margin = new Thickness(8, 0, 0, 0) };
+        SetDock(actions, Dock.Right);
+        _pagesButton = Bar(Icon(14, Line(PagesIcon)), Tip(L.T("Wszystkie notatki"), "Ctrl+O", L.T("Dni z notatkami, od najnowszego – z wyszukiwaniem")), () => ToggleBrowser(), 24, 24);
+        var export = Bar(Icon(14, Line(ExportIcon)), Tip(L.T("Eksportuj notatki"), null, L.T("Ten dzień albo wszystkie – do .md lub .txt")), () => { }, 24, 24);
+        export.Click += (_, _) => { Flush(); ExportClicked?.Invoke(export); };
+        var clear = Bar(Icon(14, Line(TrashIcon)), Tip(L.T("Wyczyść notatkę tego dnia"), null, L.T("Ctrl+Z cofa")), ClearAll, 24, 24);
+        foreach (var b in new[] { _pagesButton, export, clear }) actions.Children.Add(b);
+        head.Children.Add(actions);
+        head.Children.Add(_title);
+        return head;
     }
 
     /// <summary>
-    /// Fits the toolbar into one row: from the highest rank down, items go into the "⋯" menu until the rest (and the
-    /// "⋯" itself) fit the width; a separator shows only between two groups that both still have a button.
+    /// The toolbar: groups by purpose – headings, text, lists, blocks, undo – each a fixed-size button with a tool tip that
+    /// names its keys and its Markdown; the view switches (Markdown source, line numbers) on the right. A narrow panel wraps
+    /// whole groups to a second row instead of hiding anything.
     /// </summary>
-    void FitToolbar()
+    FrameworkElement BuildToolbar()
     {
-        double width = _bar.ActualWidth;
-        if (width <= 0 || _more == null) return;
-        _fitWidth = width;
-        _fitStatus = _status.Text;
-        double Natural(FrameworkElement el)
+        var groups = new ToolFlow { Margin = new Thickness(-5, 0, -4, 6) };
+        SetDock(groups, Dock.Top);
+        StackPanel Group(params Button[] buttons)
         {
-            // measured while shown (the status anew each time: its text changes); a hidden one keeps its last width
-            if (el == _status || !_toolWidth.ContainsKey(el))
-            {
-                var was = el.Visibility;
-                el.Visibility = Visibility.Visible;
-                el.Measure(new Size(double.PositiveInfinity, double.PositiveInfinity));
-                _toolWidth[el] = el.DesiredSize.Width;
-                el.Visibility = was;
-            }
-            return _toolWidth[el];
+            var g = new StackPanel { Orientation = Orientation.Horizontal, Margin = new Thickness(0, 0, 8, 0) };
+            foreach (var b in buttons) g.Children.Add(b);
+            groups.Children.Add(g);
+            return g;
         }
-        var hidden = new HashSet<FrameworkElement>();
-        // which separators show, and the width of all that shows
-        double Layout(bool apply)
-        {
-            double total = 0;
-            bool before = false; // a button shown since the last separator shown (or the start)
-            for (int i = 0; i < _tools.Count; i++)
-            {
-                var (el, button, _, _, rank) = _tools[i];
-                bool show;
-                if (rank == -1)
-                {
-                    // between two groups with a button still shown each
-                    bool after = false;
-                    for (int k = i + 1; k < _tools.Count && _tools[k].Rank != -1; k++) if (_tools[k].Button != null && !hidden.Contains(_tools[k].El)) { after = true; break; }
-                    show = before && after;
-                    if (show) before = false;
-                }
-                else
-                {
-                    show = !hidden.Contains(el);
-                    if (show && button != null) before = true;
-                }
-                if (show) total += Natural(el) + el.Margin.Left + el.Margin.Right;
-                if (apply) el.Visibility = show ? Visibility.Visible : Visibility.Collapsed;
-            }
-            return total;
-        }
-        double more = Natural(_more) + 2;
-        if (Layout(false) > width)
-            foreach (var (el, _, _, _, rank) in _tools.Where(t => t.Rank > 0).OrderByDescending(t => t.Rank))
-            {
-                hidden.Add(el);
-                if (Layout(false) + more <= width) break;
-            }
-        Layout(true);
-        _more.Visibility = hidden.Count > 0 ? Visibility.Visible : Visibility.Collapsed;
+        string again = L.T("Kliknij ponownie: zwykły tekst (Ctrl+0). Nagłówek 4: Ctrl+4.");
+        Group(
+            Tool(Text("H1"), Tip(L.T("Nagłówek 1"), "Ctrl+1", "# " + L.T("i spacja"), again), () => SetBlock("h1"), () => SrcPrefix("# "), "h1"),
+            Tool(Text("H2"), Tip(L.T("Nagłówek 2"), "Ctrl+2", "## " + L.T("i spacja"), again), () => SetBlock("h2"), () => SrcPrefix("## "), "h2"),
+            Tool(Text("H3"), Tip(L.T("Nagłówek 3"), "Ctrl+3", "### " + L.T("i spacja"), again), () => SetBlock("h3"), () => SrcPrefix("### "), "h3"));
+        Group(
+            Tool(Text("B", FontWeights.Bold), Tip(L.T("Pogrubienie"), "Ctrl+B", "**" + L.T("tekst") + "**"), () => EditingCommands.ToggleBold.Execute(null, _box), () => SrcWrap("**"), "bold"),
+            Tool(Text("I", FontWeights.Normal, FontStyles.Italic, font: new FontFamily("Georgia")), Tip(L.T("Kursywa"), "Ctrl+I", "*" + L.T("tekst") + "*"), () => EditingCommands.ToggleItalic.Execute(null, _box), () => SrcWrap("*"), "italic"),
+            Tool(Text("S", FontWeights.Normal, deco: TextDecorations.Strikethrough), Tip(L.T("Przekreślenie"), "Ctrl+Shift+S", "~~" + L.T("tekst") + "~~"), ToggleStrike, () => SrcWrap("~~"), "strike"),
+            Tool(Icon(15, Line(CodeIcon)), Tip(L.T("Kod w tekście"), "Ctrl+E", "`" + L.T("tekst") + "`"), ToggleCode, () => SrcWrap("`"), "code"),
+            Tool(Icon(15, Line(LinkIcon)), Tip(L.T("Link"), "Ctrl+K", "[" + L.T("tekst") + "](https://…)"), InsertLink, SrcLink, "link"));
+        string lists = L.T("Enter: następny punkt, Enter na pustym kończy listę. Tab / Shift+Tab: wcięcie.");
+        Group(
+            Tool(Icon(15, Fill(BulletDots), Line(BulletLines)), Tip(L.T("Lista punktowana"), "Ctrl+Shift+8", "- " + L.T("i spacja"), lists), () => ToggleList("bullet"), () => SrcPrefix("- "), "bullet"),
+            Tool(Icon(15, Line(NumberDigits, 1.4), Line(NumberLines)), Tip(L.T("Lista numerowana"), "Ctrl+Shift+7", "1. " + L.T("i spacja"), lists + " " + L.T("Zagnieżdżona numeruje 2.1, 2.2…")), () => ToggleList("number"), () => SrcPrefix("1. "), "number"),
+            Tool(Icon(15, Line(CheckIcon)), Tip(L.T("Lista zadań"), "Ctrl+Shift+9", "[] " + L.T("i spacja"), L.T("Ctrl+Enter albo klik w pole: zaznacz.") + " " + lists), ToggleTodo, () => SrcPrefix("- [ ] "), "todo"));
+        Group(
+            Tool(Icon(15, Fill(QuoteBar), Line(QuoteLines)), Tip(L.T("Cytat"), null, "> " + L.T("i spacja")), () => SetBlock("quote"), () => SrcPrefix("> "), "quote"),
+            Tool(Icon(15, Line(CodeBlockIcon)), Tip(L.T("Blok kodu"), null, "``` " + L.T("i Enter")), () => SetBlock("code"), SrcFence, "codeblock"),
+            Tool(Icon(15, Line(DividerIcon, 2), Faint(Line(DividerFaint))), Tip(L.T("Linia oddzielająca"), null, "--- " + L.T("i Enter")), InsertDivider, () => SrcInsertLine("---")));
+        Group(Tool(Icon(15, Line(UndoIcon)), Tip(L.T("Cofnij"), "Ctrl+Z", null, L.T("Ponów: Ctrl+Y")), () => { if (_box.CanUndo) _box.Undo(); }, () => { if (_src.CanUndo) _src.Undo(); }));
+        // the view: how the note is shown, not what it says (the last group: at the right end of its row)
+        var view = new StackPanel { Orientation = Orientation.Horizontal };
+        _mdButton = Bar(Icon(17, Line(MarkdownIcon, 1.5)), Tip(L.T("Źródło Markdown"), "Ctrl+Shift+M", null,
+            L.T("Włączone: notatka jako czysty tekst ze znakami Markdown. Wyłączone: tekst sformatowany – znaki formatują się od razu przy pisaniu.")), ToggleSource);
+        _numbersButton = Bar(Icon(15, Line(NumbersIcon, 1.4), Line(NumbersRule)), Tip(L.T("Numery linii"), null, null, L.T("Numery w marginesie po lewej, jak w edytorze kodu.")), ToggleLineNumbers);
+        view.Children.Add(_mdButton);
+        view.Children.Add(_numbersButton);
+        groups.Children.Add(view);
+        UpdateNumbersButton();
+        return groups;
     }
 
-    /// <summary>The "⋯" menu: the toolbar's hidden buttons in their order (a click does what the button does), and the counts.</summary>
-    void OverflowMenu()
+    /// <summary>
+    /// The toolbar's rows: the groups left to right, a group that doesn't fit starts the next row (a group is never split);
+    /// the last group (the view switches) sits at the right end of the row it lands on.
+    /// </summary>
+    sealed class ToolFlow : Panel
     {
-        if (_more == null) return;
-        var menu = new ContextMenu { PlacementTarget = _more, Placement = System.Windows.Controls.Primitives.PlacementMode.Bottom };
-        bool sepDue = false;
-        foreach (var (el, button, glyph, tip, rank) in _tools)
+        protected override Size MeasureOverride(Size available)
         {
-            if (rank == -1) { sepDue = menu.Items.Count > 0; continue; }
-            if (button == null || el.Visibility == Visibility.Visible) continue;
-            if (sepDue) { menu.Items.Add(new Separator()); sepDue = false; }
-            var head = new DockPanel();
-            var g = new TextBlock { Text = glyph, Width = 30, FontWeight = FontWeights.SemiBold };
-            if (button.Content is TextBlock bt) { g.FontFamily = bt.FontFamily; g.FontStyle = bt.FontStyle; g.TextDecorations = bt.TextDecorations; }
-            head.Children.Add(g);
-            head.Children.Add(new TextBlock { Text = tip });
-            var mi = new MenuItem { Header = head };
-            // a switch shows whether it is on: the way of writing, the line numbers
-            if (_modeButtons.FirstOrDefault(m => m.Button == button) is { Button: not null } mode) mi.IsChecked = mode.Source == _source;
-            else if (button == _numbersButton) mi.IsChecked = App.Settings.NotesLineNumbers;
-            var target = button;
-            mi.Click += (_, _) => target.RaiseEvent(new RoutedEventArgs(System.Windows.Controls.Primitives.ButtonBase.ClickEvent, target));
+            foreach (UIElement c in InternalChildren) c.Measure(new Size(double.PositiveInfinity, double.PositiveInfinity));
+            var rows = Rows(available.Width);
+            double w = double.IsInfinity(available.Width) ? rows.Max(r => r.Width) : available.Width;
+            return new Size(w, rows.Sum(r => r.Height));
+        }
+
+        protected override Size ArrangeOverride(Size final)
+        {
+            double y = 0;
+            int last = InternalChildren.Count - 1;
+            foreach (var row in Rows(final.Width))
+            {
+                double x = 0;
+                for (int i = row.From; i < row.To; i++)
+                {
+                    var c = InternalChildren[i];
+                    double cx = i == last ? Math.Max(x, final.Width - c.DesiredSize.Width) : x;
+                    c.Arrange(new Rect(cx, y, c.DesiredSize.Width, c.DesiredSize.Height));
+                    x = cx + c.DesiredSize.Width;
+                }
+                y += row.Height;
+            }
+            return final;
+        }
+
+        List<(int From, int To, double Width, double Height)> Rows(double width)
+        {
+            var rows = new List<(int, int, double, double)>();
+            int from = 0;
+            double x = 0, h = 0;
+            for (int i = 0; i < InternalChildren.Count; i++)
+            {
+                var d = InternalChildren[i].DesiredSize;
+                if (i > from && x + d.Width > width + 0.5) { rows.Add((from, i, x, h)); from = i; x = 0; h = 0; }
+                x += d.Width;
+                h = Math.Max(h, d.Height);
+            }
+            rows.Add((from, InternalChildren.Count, x, h));
+            return rows;
+        }
+    }
+
+    FrameworkElement BuildFooter()
+    {
+        var foot = new DockPanel { Margin = new Thickness(0, 4, 0, 0) };
+        SetDock(_saved, Dock.Right);
+        foot.Children.Add(_saved);
+        foot.Children.Add(_status);
+        _status.ToolTip = L.T("Pola wyboru zaznaczone / wszystkie i liczba słów. Alt+↑ / Alt+↓ przesuwa linię.");
+        return foot;
+    }
+
+    /// <summary>A toolbar button: in the formatted mode <paramref name="rich"/>, in the Markdown mode <paramref name="source"/> (it writes the marks).
+    /// <paramref name="state"/>: lights up while the caret is in that format.</summary>
+    Button Tool(UIElement content, object tip, Action rich, Action source, string? state = null)
+    {
+        var b = Bar(content, tip, () =>
+        {
+            if (BrowserOpen) CloseBrowser(focusEditor: false);
+            if (_source) { source(); _src.Focus(); }
+            else { rich(); _box.Focus(); }
+            QueueState();
+        });
+        if (state != null) _stateButtons.Add((b, state));
+        return b;
+    }
+
+    static Button Bar(UIElement content, object tip, Action click, double width = 24, double height = 26)
+    {
+        var b = new Button
+        {
+            Style = (Style)Application.Current.Resources["IconButton"], Content = content, ToolTip = tip, Padding = new Thickness(0),
+            Width = width, Height = height, Focusable = false, Margin = new Thickness(0, 0, 1, 0),
+        };
+        ToolTipService.SetInitialShowDelay(b, 450);
+        ToolTipService.SetBetweenShowDelay(b, 150);
+        System.Windows.Automation.AutomationProperties.SetName(b, tip is FrameworkElement { Tag: string name } ? name : tip as string ?? "");
+        b.Click += (_, _) => click();
+        return b;
+    }
+
+    /// <summary>A tool tip: the name, the keys as key caps and the Markdown that does the same, and a line of help.</summary>
+    static FrameworkElement Tip(string title, string? keys, string? markdown, string? note = null)
+    {
+        var stack = new StackPanel { MaxWidth = 300, Tag = title };
+        var head = new StackPanel { Orientation = Orientation.Horizontal };
+        head.Children.Add(new TextBlock { Text = title, FontWeight = FontWeights.SemiBold, VerticalAlignment = VerticalAlignment.Center });
+        if (keys != null)
+        {
+            var caps = KeyCaps.Make(keys, 9.5);
+            caps.Margin = new Thickness(10, 0, 0, 0);
+            caps.VerticalAlignment = VerticalAlignment.Center;
+            head.Children.Add(caps);
+        }
+        stack.Children.Add(head);
+        if (markdown != null)
+            stack.Children.Add(new TextBlock { Text = markdown, FontFamily = Mono, FontSize = 11, Foreground = Res("FgDim"), Margin = new Thickness(0, 3, 0, 0) });
+        if (note != null)
+            stack.Children.Add(new TextBlock { Text = note, FontSize = 11, Foreground = Res("FgDim"), TextWrapping = TextWrapping.Wrap, Margin = new Thickness(0, 3, 0, 0) });
+        return stack;
+    }
+
+    static TextBlock Text(string text, FontWeight? weight = null, FontStyle? style = null, TextDecorationCollection? deco = null, FontFamily? font = null) => new()
+    {
+        Text = text, FontFamily = font ?? (FontFamily)Application.Current.Resources["UiFont"], FontSize = 12.5, FontWeight = weight ?? FontWeights.SemiBold,
+        FontStyle = style ?? FontStyles.Normal, TextDecorations = deco, HorizontalAlignment = HorizontalAlignment.Center, VerticalAlignment = VerticalAlignment.Center,
+    };
+
+    // the toolbar's icons: 24×24 paths, lines and fills in the button's colour (so hover / active recolour them), all one size
+    const string CodeIcon = "M8,7.5 L3.5,12 L8,16.5 M16,7.5 L20.5,12 L16,16.5 M13.4,5.5 L10.6,18.5";
+    const string LinkIcon = "M10.6,13.4 A3.6,3.6 0 0 0 15.7,13.4 L18.6,10.5 A3.6,3.6 0 0 0 13.5,5.4 L12.3,6.6 M13.4,10.6 A3.6,3.6 0 0 0 8.3,10.6 L5.4,13.5 A3.6,3.6 0 0 0 10.5,18.6 L11.7,17.4";
+    const string BulletDots = "M3.4,6.5 a1.6,1.6 0 1 0 3.2,0 a1.6,1.6 0 1 0 -3.2,0 Z M3.4,12 a1.6,1.6 0 1 0 3.2,0 a1.6,1.6 0 1 0 -3.2,0 Z M3.4,17.5 a1.6,1.6 0 1 0 3.2,0 a1.6,1.6 0 1 0 -3.2,0 Z";
+    const string BulletLines = "M10,6.5 H20.5 M10,12 H20.5 M10,17.5 H20.5";
+    const string NumberDigits = "M3.6,5 L5.2,4 V9.6 M3.4,14.8 A1.6,1.6 0 1 1 6.2,16 L3.4,19.8 H6.8";
+    const string NumberLines = "M10,6.8 H20.5 M10,17 H20.5";
+    const string CheckIcon = "M6,4 H18 A2,2 0 0 1 20,6 V18 A2,2 0 0 1 18,20 H6 A2,2 0 0 1 4,18 V6 A2,2 0 0 1 6,4 Z M8,12.2 L10.8,15 L16.2,9.2";
+    const string QuoteBar = "M4,5 H6.6 V19 H4 Z";
+    const string QuoteLines = "M10.5,8 H20 M10.5,12 H20 M10.5,16 H16.5";
+    const string CodeBlockIcon = "M5,4 H19 A2,2 0 0 1 21,6 V18 A2,2 0 0 1 19,20 H5 A2,2 0 0 1 3,18 V6 A2,2 0 0 1 5,4 Z M9.6,9.4 L7,12 L9.6,14.6 M14.4,9.4 L17,12 L14.4,14.6";
+    const string DividerIcon = "M3,12 H21";
+    const string DividerFaint = "M6,6.5 H18 M6,17.5 H18";
+    const string UndoIcon = "M8.5,5.5 L4,10 L8.5,14.5 M4,10 H14.5 A5,5 0 0 1 14.5,20 H10.5";
+    const string MarkdownIcon = "M4,5.5 H20 A1.8,1.8 0 0 1 21.8,7.3 V16.7 A1.8,1.8 0 0 1 20,18.5 H4 A1.8,1.8 0 0 1 2.2,16.7 V7.3 A1.8,1.8 0 0 1 4,5.5 Z M5.8,15 V9 L8.6,12.2 L11.4,9 V15 M16.4,9 V14.6 M14,12.4 L16.4,14.8 L18.8,12.4";
+    const string NumbersIcon = "M3.4,5.2 L4.8,4.3 V9.6 M3.2,14.8 A1.5,1.5 0 1 1 5.8,15.9 L3.2,19.6 H6.4";
+    const string NumbersRule = "M9.5,3 V21 M13,6.8 H21 M13,12 H18.5 M13,17.2 H21";
+    const string PagesIcon = "M8,3.5 H15.5 L19.5,7.5 V17.5 A1.5,1.5 0 0 1 18,19 H8 A1.5,1.5 0 0 1 6.5,17.5 V5 A1.5,1.5 0 0 1 8,3.5 Z M15.5,3.5 V7.5 H19.5 M3.5,7.5 V19.5 A1.5,1.5 0 0 0 5,21 H15 M9.5,11.5 H16.5 M9.5,15 H14.5";
+    const string ExportIcon = "M12,3.5 V14 M7.5,9.5 L12,14 L16.5,9.5 M4.5,15.5 V19 A1.5,1.5 0 0 0 6,20.5 H18 A1.5,1.5 0 0 0 19.5,19 V15.5";
+    const string TrashIcon = "M4.5,6.5 H19.5 M9.5,6.5 V4.5 H14.5 V6.5 M6.5,6.5 L7.4,19 A1.5,1.5 0 0 0 8.9,20.5 H15.1 A1.5,1.5 0 0 0 16.6,19 L17.5,6.5 M10.2,10.5 V16.5 M13.8,10.5 V16.5";
+
+    static System.Windows.Data.Binding ButtonFg() => new("Foreground") { RelativeSource = new System.Windows.Data.RelativeSource(System.Windows.Data.RelativeSourceMode.FindAncestor, typeof(Control), 1) };
+
+    static System.Windows.Shapes.Path Line(string data, double width = 1.7)
+    {
+        var p = new System.Windows.Shapes.Path { Data = Geometry.Parse(data), StrokeThickness = width, StrokeLineJoin = PenLineJoin.Round, StrokeStartLineCap = PenLineCap.Round, StrokeEndLineCap = PenLineCap.Round };
+        p.SetBinding(System.Windows.Shapes.Shape.StrokeProperty, ButtonFg());
+        return p;
+    }
+
+    static System.Windows.Shapes.Path Fill(string data)
+    {
+        var p = new System.Windows.Shapes.Path { Data = Geometry.Parse(data) };
+        p.SetBinding(System.Windows.Shapes.Shape.FillProperty, ButtonFg());
+        return p;
+    }
+
+    static UIElement Faint(UIElement el) { el.Opacity = 0.45; return el; }
+
+    static FrameworkElement Icon(double size, params UIElement[] parts)
+    {
+        var canvas = new Canvas { Width = 24, Height = 24 };
+        foreach (var p in parts) canvas.Children.Add(p);
+        return new Viewbox { Width = size, Height = size, Child = canvas, SnapsToDevicePixels = true, HorizontalAlignment = HorizontalAlignment.Center, VerticalAlignment = VerticalAlignment.Center };
+    }
+
+    // ---------- the toolbar follows the caret: B lights up inside bold text, H2 on a heading 2, the list button in a list ----------
+
+    readonly List<(Button Button, string State)> _stateButtons = new();
+    bool _stateQueued;
+
+    void QueueState()
+    {
+        if (_stateQueued) return;
+        _stateQueued = true;
+        Dispatcher.BeginInvoke(UpdateState, DispatcherPriority.Background);
+    }
+
+    void UpdateState()
+    {
+        _stateQueued = false;
+        var on = _source ? SourceState() : RichState();
+        foreach (var (b, state) in _stateButtons) SetActive(b, on.Contains(state));
+    }
+
+    HashSet<string> RichState()
+    {
+        var on = new HashSet<string>();
+        var sel = _box.Selection;
+        var p = Current;
+        var block = p?.Tag as string;
+        if (p != null) { if (ListKind(p) is { } lk) on.Add(lk); else if (block == "code") on.Add("codeblock"); else if (block != null) on.Add(block); }
+        if (block is not ("h1" or "h2" or "h3" or "h4" or "h5" or "h6") && sel.GetPropertyValue(TextElement.FontWeightProperty) is FontWeight w && w >= FontWeights.SemiBold) on.Add("bold");
+        if (sel.GetPropertyValue(TextElement.FontStyleProperty) is FontStyle fs && fs == FontStyles.Italic) on.Add("italic");
+        if (!(p != null && IsTodoChecked(p)) && sel.GetPropertyValue(Inline.TextDecorationsProperty) is TextDecorationCollection dc && dc.Any(d => d.Location == TextDecorationLocation.Strikethrough)) on.Add("strike");
+        if (block != "code" && sel.GetPropertyValue(TextElement.FontFamilyProperty) is FontFamily f && f.Source == Mono.Source) on.Add("code");
+        for (DependencyObject? d = sel.Start.Parent; d is TextElement te; d = te.Parent) if (d is Hyperlink) { on.Add("link"); break; }
+        return on;
+    }
+
+    /// <summary>The Markdown mode: the caret's line tells the block (a heading, a list, a quote, inside a code fence).</summary>
+    HashSet<string> SourceState()
+    {
+        var on = new HashSet<string>();
+        var t = _src.Text;
+        int caret = Math.Min(_src.CaretIndex, t.Length);
+        int ls = caret == 0 ? 0 : t.LastIndexOf('\n', caret - 1) + 1;
+        int le = t.IndexOf('\n', caret);
+        var line = t[ls..(le < 0 ? t.Length : le)].TrimEnd('\r');
+        int fences = 0; // the lines above that open or close a code block
+        for (int pos = 0; pos < ls;)
+        {
+            int nl = t.IndexOf('\n', pos);
+            if (nl < 0 || nl >= ls) nl = ls;
+            if (t.AsSpan(pos, nl - pos).TrimStart().StartsWith("```")) fences++;
+            pos = nl + 1;
+        }
+        Match m;
+        if (fences % 2 == 1 && !line.TrimStart().StartsWith("```")) on.Add("codeblock");
+        else if ((m = Heading.Match(line)).Success) on.Add("h" + m.Groups[1].Value.Length);
+        else if (TodoLine.IsMatch(line)) on.Add("todo");
+        else if ((m = ListLine.Match(line)).Success) on.Add(char.IsDigit(m.Groups[2].Value[0]) ? "number" : "bullet");
+        else if (line.StartsWith('>')) on.Add("quote");
+        return on;
+    }
+
+    /// <summary>A switch that is on: the accent's soft fill and the full text colour (off: the button's own look, its hover).</summary>
+    static void SetActive(Button b, bool on)
+    {
+        if (b.Tag is bool was && was == on) return;
+        b.Tag = on;
+        if (on) { b.Background = (Brush)Application.Current.Resources["AccentSoft"]; b.Foreground = Res("Fg"); }
+        else { b.ClearValue(Control.BackgroundProperty); b.ClearValue(Control.ForegroundProperty); }
+    }
+
+    // ---------- the right button's menu ----------
+
+    void FillContextMenu(ContextMenu menu)
+    {
+        menu.Items.Clear();
+        UIElement target = _source ? _src : _box;
+        void Item(string header, string keys, Action act, bool enabled = true)
+        {
+            var mi = new MenuItem { Header = header, InputGestureText = keys, IsEnabled = enabled };
+            mi.Click += (_, _) => { act(); QueueState(); };
             menu.Items.Add(mi);
         }
-        if (_status.Visibility != Visibility.Visible && _status.Text.Length > 0)
+        void Cmd(string header, string keys, RoutedUICommand cmd) =>
+            menu.Items.Add(new MenuItem { Header = header, InputGestureText = keys, Command = cmd, CommandTarget = target });
+        Cmd(L.T("Wytnij"), "Ctrl+X", ApplicationCommands.Cut);
+        Cmd(L.T("Kopiuj"), "Ctrl+C", ApplicationCommands.Copy);
+        Cmd(L.T("Wklej"), "Ctrl+V", ApplicationCommands.Paste);
+        menu.Items.Add(new Separator());
+        Item(L.T("Cofnij"), "Ctrl+Z", () => { if (_source) _src.Undo(); else _box.Undo(); }, _source ? _src.CanUndo : _box.CanUndo);
+        Item(L.T("Ponów"), "Ctrl+Y", () => { if (_source) _src.Redo(); else _box.Redo(); }, _source ? _src.CanRedo : _box.CanRedo);
+        menu.Items.Add(new Separator());
+        Item(L.T("Nagłówek 4"), "Ctrl+4", () => { if (_source) SrcPrefix("#### "); else SetBlock("h4"); });
+        Item(L.T("Zwykły tekst"), "Ctrl+0", () => { if (_source) SrcPrefix(""); else SetBlock(null); });
+        Item(L.T("Usuń formatowanie"), "Ctrl+\\", ClearFormatting);
+        menu.Items.Add(new Separator());
+        Item(L.T("Wcięcie"), "Tab", () => { if (_source) SrcIndent(true); else Indent(+1); });
+        Item(L.T("Mniejsze wcięcie"), "Shift+Tab", () => { if (_source) SrcIndent(false); else Indent(-1); });
+        Item(L.T("Przesuń linie w górę"), "Alt+↑", () => { if (_source) SrcMoveLines(Key.Up); else MoveLines(-1); });
+        Item(L.T("Przesuń linie w dół"), "Alt+↓", () => { if (_source) SrcMoveLines(Key.Down); else MoveLines(+1); });
+    }
+
+    /// <summary>Ctrl+\ (and the menu): the selection loses its bold, italic, strike, code and links.</summary>
+    void ClearFormatting()
+    {
+        if (_source) { SrcStrip(); return; }
+        _box.Selection.ClearAllProperties();
+    }
+
+    // ---------- the save mark ----------
+
+    /// <summary>A dot while there is typing not saved yet; "✓ zapisano" once it is, fading to a whisper.</summary>
+    void ShowSaveMark(bool saved)
+    {
+        _savedDot = !saved;
+        _saved.BeginAnimation(OpacityProperty, null);
+        if (!saved)
         {
-            menu.Items.Add(new Separator());
-            menu.Items.Add(new MenuItem { Header = _status.Text, IsEnabled = false });
+            _saved.Text = "•";
+            _saved.ToolTip = L.T("Zmiany zapiszą się za chwilę");
+            _saved.Opacity = 0.8;
+            return;
         }
-        menu.IsOpen = true;
+        _saved.Text = "✓ " + L.T("zapisano");
+        _saved.ToolTip = L.F("Zapisano o {0}", DateTime.Now.ToString("HH:mm:ss"));
+        if (Anim.On) _saved.BeginAnimation(OpacityProperty, new System.Windows.Media.Animation.DoubleAnimation(1, 0.45, TimeSpan.FromMilliseconds(1600)) { BeginTime = TimeSpan.FromMilliseconds(900) });
+        else _saved.Opacity = 0.45;
+    }
+
+    void ClearSaveMark()
+    {
+        _savedDot = false;
+        _saved.BeginAnimation(OpacityProperty, null);
+        _saved.Text = "";
     }
 
     /// <summary>The source box gets new text without an undo step (Ctrl+Z never brings back another day's note).</summary>
@@ -352,6 +570,16 @@ public sealed class NotesEditor : DockPanel
         _src.IsUndoEnabled = false;
         _src.Text = text;
         _src.IsUndoEnabled = true;
+    }
+
+    /// <summary>The "MD" switch (Ctrl+Shift+M): formatted text ⇄ Markdown source.</summary>
+    void ToggleSource()
+    {
+        if (BrowserOpen) CloseBrowser(focusEditor: false);
+        SetMode(!_source, save: true);
+        var to = _source ? (UIElement)_src : _box;
+        to.Focus();
+        Keyboard.Focus(to);
     }
 
     void SetMode(bool source, bool save)
@@ -371,19 +599,12 @@ public sealed class NotesEditor : DockPanel
         _box.Visibility = _source ? Visibility.Collapsed : Visibility.Visible;
         _src.Visibility = _source ? Visibility.Visible : Visibility.Collapsed;
         if (save) Anim.Enter(_source ? _src : _box, 0, 4, 200); // a soft change of the way of writing
-        foreach (var (b, src) in _modeButtons)
-        {
-            b.Background = src == _source ? (Brush)Application.Current.Resources["AccentSoft"] : Brushes.Transparent;
-            if (b.Content is TextBlock t) t.Foreground = src == _source ? Res("Fg") : Res("FgDim");
-        }
-        UpdateHint();
+        if (_mdButton != null) SetActive(_mdButton, _source);
         QueueMarks();
+        QueueState();
+        UpdateStatus();
         if (save && App.Settings.NotesSource != source) { App.Settings.NotesSource = source; SettingsStore.Save(App.Settings); }
     }
-
-    void UpdateHint() => _hint.Visibility = (_source ? _src.Text.Length == 0
-        : _box.Document.Blocks.Count <= 1 && _box.Document.Blocks.FirstBlock is Paragraph { Tag: null } fp && new TextRange(fp.ContentStart, fp.ContentEnd).IsEmpty)
-        ? Visibility.Visible : Visibility.Collapsed;
 
     /// <summary>
     /// Shows a note (Markdown). A newer text from another computer comes in even while the editor has the focus (the
@@ -414,7 +635,9 @@ public sealed class NotesEditor : DockPanel
             }
         }
         finally { _loading = false; }
-        UpdateHint();
+        if (force) ClearSaveMark(); // another day: nothing of it was saved here yet
+        _statusTimer.Stop();
+        UpdateStatus();
     }
 
     /// <summary>Saves what was typed (nothing when nothing was: a note only shown is never written back).</summary>
@@ -424,6 +647,7 @@ public sealed class NotesEditor : DockPanel
         _save.Stop();
         _dirty = false;
         var md = Markdown;
+        ShowSaveMark(true);
         if (md == _last) return;
         var basis = _last;
         _last = md;
@@ -432,6 +656,7 @@ public sealed class NotesEditor : DockPanel
 
     void ClearAll()
     {
+        if (BrowserOpen) CloseBrowser(focusEditor: false);
         if (Markdown.Trim().Length == 0) return;
         if (MessageBox.Show(L.T("Wyczyścić całą notatkę z tego dnia?\nCtrl+Z cofa."), "TaskWall", MessageBoxButton.YesNo, MessageBoxImage.Question) != MessageBoxResult.Yes) return;
         if (_source) { _src.SelectAll(); _src.SelectedText = ""; _src.Focus(); }
@@ -939,6 +1164,7 @@ public sealed class NotesEditor : DockPanel
     {
         var mods = Keyboard.Modifiers;
         var key = e.Key == Key.System ? e.SystemKey : e.Key;
+        if (SharedKey(mods, key)) { e.Handled = true; return; }
         // lists: Ctrl+Shift+7 / 8 / 9 (as in Google Docs); WPF's own list keys (Ctrl+Shift+L / N) do the same here
         if (mods == (ModifierKeys.Control | ModifierKeys.Shift) && key is Key.D7 or Key.D8 or Key.D9 or Key.L or Key.N)
         {
@@ -968,6 +1194,40 @@ public sealed class NotesEditor : DockPanel
         if (e.Key == Key.Space && mods == ModifierKeys.None && BlockAuto()) { e.Handled = true; return; }
         if (e.Key == Key.Back && mods == ModifierKeys.None && Backspace()) { e.Handled = true; return; }
         if (e.Key == Key.Enter && mods == ModifierKeys.None && Enter()) e.Handled = true;
+    }
+
+    /// <summary>The keys of both ways of writing: Ctrl+Shift+M (Markdown source), Ctrl+O (all notes), Ctrl+\ (clear the formatting).</summary>
+    bool SharedKey(ModifierKeys mods, Key key)
+    {
+        if (mods == (ModifierKeys.Control | ModifierKeys.Shift) && key == Key.M) { ToggleSource(); return true; }
+        if (mods == ModifierKeys.Control && key == Key.O) { OpenBrowser(); return true; }
+        if (mods == ModifierKeys.Control && key == Key.Oem5) { ClearFormatting(); QueueState(); return true; }
+        return false;
+    }
+
+    /// <summary>
+    /// A mark typed over selected text formats it instead of replacing it: ` code, ~ strike, * or _ italic – and a second *
+    /// on the italic selection makes it bold (as typing ** around it would).
+    /// </summary>
+    void OnBoxText(object sender, TextCompositionEventArgs e)
+    {
+        if (_box.Selection.IsEmpty || e.Text is not ("`" or "~" or "*" or "_")) return;
+        e.Handled = true;
+        var sel = _box.Selection;
+        switch (e.Text)
+        {
+            case "`": ToggleCode(); break;
+            case "~": ToggleStrike(); break;
+            default:
+                bool italic = sel.GetPropertyValue(TextElement.FontStyleProperty) is FontStyle fs && fs == FontStyles.Italic;
+                bool bold = sel.GetPropertyValue(TextElement.FontWeightProperty) is FontWeight w && w >= FontWeights.SemiBold;
+                _box.BeginChange();
+                if (italic && !bold) { sel.ApplyPropertyValue(TextElement.FontStyleProperty, FontStyles.Normal); sel.ApplyPropertyValue(TextElement.FontWeightProperty, FontWeights.Bold); }
+                else sel.ApplyPropertyValue(TextElement.FontStyleProperty, italic ? FontStyles.Normal : FontStyles.Italic);
+                _box.EndChange();
+                break;
+        }
+        QueueState();
     }
 
     /// <summary>Space after "# " … "###### ", "- " "* " "+ ", "1. ", "[] " "[x] ", "> " at the start of a line (spaces before a list mark: its level).</summary>
@@ -1207,15 +1467,29 @@ public sealed class NotesEditor : DockPanel
             var rest = l[m.Length..];
             var p = all ? "" : prefix == "1. " ? $"{n++}. " : prefix;
             return m.Groups[1].Value + p + rest;
-        });
-        SrcReplace(ls, le, string.Join("\n", outLines));
+        }).ToList();
+        SrcReplaceLines(ls, le, lines, outLines);
     }
 
     void SrcIndent(bool more)
     {
         var (ls, le) = SrcLines();
-        var lines = _src.Text[ls..le].Split('\n').Select(l => more ? "  " + l : l.StartsWith("  ") ? l[2..] : l.TrimStart(' '));
-        SrcReplace(ls, le, string.Join("\n", lines));
+        var lines = _src.Text[ls..le].Split('\n');
+        SrcReplaceLines(ls, le, lines, lines.Select(l => more ? "  " + l : l.StartsWith("  ") ? l[2..] : l.TrimStart(' ')).ToList());
+    }
+
+    /// <summary>
+    /// Lines rewritten (a mark, an indent): the caret stays by its text (it moves with the first line's change) – typing goes
+    /// on where it was instead of over the whole lines; a selection keeps covering what it covered.
+    /// </summary>
+    void SrcReplaceLines(int ls, int le, IReadOnlyList<string> before, IReadOnlyList<string> after)
+    {
+        int s = _src.SelectionStart, len = _src.SelectionLength;
+        SrcReplace(ls, le, string.Join("\n", after));
+        int first = after[0].Length - before[0].Length;
+        int all = after.Sum(l => l.Length) - before.Sum(l => l.Length);
+        int start = Math.Max(ls, s + first);
+        _src.Select(start, len == 0 ? 0 : Math.Max(0, s + len + all - start));
     }
 
     void SrcInsertLine(string line)
@@ -1542,61 +1816,95 @@ public sealed class NotesEditor : DockPanel
 
     void UpdateNumbersButton()
     {
-        if (_numbersButton == null) return;
-        bool on = App.Settings.NotesLineNumbers;
-        _numbersButton.Background = on ? (Brush)Application.Current.Resources["AccentSoft"] : Brushes.Transparent;
-        if (_numbersButton.Content is TextBlock t) t.Foreground = on ? Res("Fg") : Res("FgDim");
+        if (_numbersButton != null) SetActive(_numbersButton, App.Settings.NotesLineNumbers);
     }
 
     /// <summary>The bullets by level: a darker shade and another shape the deeper it goes.</summary>
     static readonly string[] Bullets = { "•", "◦", "▪", "▫" };
     static readonly string[] BulletBrushes = { "Fg", "FgDim", "FgFaint", "FgFaint" };
 
+    /// <summary>The marks and numbers drawn: kept between renders and reused (no new elements on every key).</summary>
+    readonly List<TextBlock> _markPool = new(), _numberPool = new();
+    int _marksUsed, _numbersUsed;
+
+    static TextBlock Pooled(List<TextBlock> pool, Canvas canvas, ref int used)
+    {
+        if (used < pool.Count) { var t = pool[used++]; t.Visibility = Visibility.Visible; return t; }
+        var n = new TextBlock();
+        pool.Add(n);
+        canvas.Children.Add(n);
+        used++;
+        return n;
+    }
+
+    static void HideRest(List<TextBlock> pool, int used)
+    {
+        for (int i = used; i < pool.Count; i++) if (pool[i].Visibility != Visibility.Collapsed) pool[i].Visibility = Visibility.Collapsed;
+    }
+
     /// <summary>
     /// Draws the list marks next to their lines (a dot in the middle of its room, a number ending just before the text) and, when
-    /// on, the line numbers in the gutter – only for the lines on screen. In the Markdown mode the numbers are the source's lines.
+    /// on, the line numbers in the gutter – only for the lines on screen: the first one is found by halving (the lines' tops
+    /// grow down the note), the drawing stops below the bottom edge. In the Markdown mode the numbers are the source's lines.
     /// </summary>
     void RenderMarks()
     {
         _marksQueued = false;
         HideHover(); // the lines moved: the next mouse move shows it again
-        _marks.Children.Clear();
-        _gutter.Children.Clear();
+        _marksUsed = _numbersUsed = 0;
+        try { DrawMarks(); }
+        finally
+        {
+            HideRest(_markPool, _marksUsed);
+            HideRest(_numberPool, _numbersUsed);
+        }
+    }
+
+    void DrawMarks()
+    {
         bool numbers = App.Settings.NotesLineNumbers;
         _gutterHost.Visibility = numbers ? Visibility.Visible : Visibility.Collapsed;
-        UpdateStatus();
         if (_source) { if (numbers) SourceNumbers(); return; }
-        if (_box.ActualHeight <= 0) return;
+        if (_box.ActualHeight <= 0 || !_box.IsVisible) return;
         var blocks = _box.Document.Blocks.ToList();
-        var lists = Lists(blocks);
         var paras = blocks.SelectMany(Paragraphs).ToList();
+        if (paras.Count == 0) return;
+        var lists = Lists(blocks);
         if (numbers) GutterWidth(paras.Count);
         var caretPara = Current;
         double fs = Base, height = _box.ActualHeight;
-        int line = 0;
-        foreach (var p in paras)
+        static Rect At(Paragraph p) { try { return p.ContentStart.GetCharacterRect(LogicalDirection.Forward); } catch { return Rect.Empty; } }
+        // the first line whose start is not above the top edge
+        int lo = 0, hi = paras.Count - 1, first = 0;
+        while (lo <= hi)
         {
-            line++;
-            Rect r;
-            try { r = p.ContentStart.GetCharacterRect(LogicalDirection.Forward); } catch { continue; }
-            if (r.IsEmpty || r.Bottom < -4 || r.Top > height + 4) continue;
-            if (numbers) GutterNumber(line, r, ReferenceEquals(p, caretPara));
+            int mid = (lo + hi) / 2;
+            var r = At(paras[mid]);
+            if (r.IsEmpty) { first = 0; break; } // not laid out: from the top
+            if (r.Bottom < -4) lo = mid + 1;
+            else { first = mid; hi = mid - 1; }
+        }
+        if (lo >= paras.Count) return; // every line above the top edge
+        for (int i = first; i < paras.Count; i++)
+        {
+            var p = paras[i];
+            var r = At(p);
+            if (r.IsEmpty || r.Bottom < -4) continue;
+            if (r.Top > height + 4) break;
+            if (numbers) GutterNumber(i + 1, r, ReferenceEquals(p, caretPara));
             if (!lists.TryGetValue(p, out var item) || item.Kind == "todo") continue;
             bool bullet = item.Kind == "bullet";
-            var mark = new TextBlock
-            {
-                Text = bullet ? Bullets[item.Depth % Bullets.Length] : item.Label,
-                FontSize = bullet ? fs * (item.Depth % Bullets.Length == 0 ? 1.15 : 1.0) : fs * (item.Depth == 0 ? 1 : 0.94),
-                FontFamily = bullet ? Symbols : (FontFamily)Application.Current.Resources["UiFont"],
-                FontWeight = !bullet && item.Depth == 0 ? FontWeights.SemiBold : FontWeights.Normal,
-                Foreground = Res(bullet ? BulletBrushes[Math.Min(item.Depth, BulletBrushes.Length - 1)] : item.Depth == 0 ? "FgDim" : "FgFaint"),
-            };
+            var mark = Pooled(_markPool, _marks, ref _marksUsed);
+            mark.Text = bullet ? Bullets[item.Depth % Bullets.Length] : item.Label;
+            mark.FontSize = bullet ? fs * (item.Depth % Bullets.Length == 0 ? 1.15 : 1.0) : fs * (item.Depth == 0 ? 1 : 0.94);
+            mark.FontFamily = bullet ? Symbols : (FontFamily)Application.Current.Resources["UiFont"];
+            mark.FontWeight = !bullet && item.Depth == 0 ? FontWeights.SemiBold : FontWeights.Normal;
+            mark.Foreground = Res(bullet ? BulletBrushes[Math.Min(item.Depth, BulletBrushes.Length - 1)] : item.Depth == 0 ? "FgDim" : "FgFaint");
             mark.Measure(new Size(double.PositiveInfinity, double.PositiveInfinity));
             var size = mark.DesiredSize;
             // a dot in the middle of the room before the text, a number ending just before it
             Canvas.SetLeft(mark, bullet ? r.Left - Step / 2 - size.Width / 2 : r.Left - 6 - size.Width);
             Canvas.SetTop(mark, r.Top + (r.Height - size.Height) / 2);
-            _marks.Children.Add(mark);
         }
     }
 
@@ -1617,11 +1925,14 @@ public sealed class NotesEditor : DockPanel
 
     void GutterNumber(int number, Rect r, bool current)
     {
-        var t = new TextBlock { Text = number.ToString(), FontFamily = Mono, FontSize = Base - 2, Foreground = Res(current ? "FgDim" : "FgFaint") };
+        var t = Pooled(_numberPool, _gutter, ref _numbersUsed);
+        t.Text = number.ToString();
+        t.FontFamily = Mono;
+        t.FontSize = Base - 2;
+        t.Foreground = Res(current ? "FgDim" : "FgFaint");
         t.Measure(new Size(double.PositiveInfinity, double.PositiveInfinity));
         Canvas.SetLeft(t, _gutter.Width - 6 - t.DesiredSize.Width);
         Canvas.SetTop(t, r.Top + (r.Height - t.DesiredSize.Height) / 2);
-        _gutter.Children.Add(t);
     }
 
     /// <summary>The Markdown mode's line numbers: one per line of the source (a wrapped line keeps its one number).</summary>
@@ -1648,7 +1959,7 @@ public sealed class NotesEditor : DockPanel
 
     static readonly Regex Word = new(@"[\p{L}\p{N}]+", RegexOptions.Compiled);
 
-    /// <summary>"☑ 2/5 · słowa: 124" at the end of the toolbar.</summary>
+    /// <summary>"✓ 2/5   słowa: 124" in the footer (a moment after the last key: it reads the whole note).</summary>
     void UpdateStatus()
     {
         int todos = 0, done = 0;
@@ -1664,8 +1975,8 @@ public sealed class NotesEditor : DockPanel
             foreach (var p in _box.Document.Blocks.SelectMany(Paragraphs)) if (IsTodo(p)) { todos++; if (IsTodoChecked(p)) done++; }
         }
         int words = Word.Matches(text).Count;
-        _status.Text = (todos > 0 ? $"✓ {done}/{todos}   " : "") + (words > 0 ? L.F("słowa: {0}", words) : "");
-        if (_status.Text.Length != _fitStatus.Length && _fitWidth > 0) FitToolbar(); // longer counts may push a button into "⋯"
+        var status = (todos > 0 ? $"✓ {done}/{todos}   " : "") + (words > 0 ? L.F("słowa: {0}", words) : "");
+        if (_status.Text != status) _status.Text = status;
     }
 
     static readonly Regex TodoLineMulti = new(@"^\s*[-*+]\s+\[( |x|X)\]", RegexOptions.Multiline | RegexOptions.Compiled);
@@ -1708,12 +2019,118 @@ public sealed class NotesEditor : DockPanel
 
     // ---------- the Markdown mode's keys ----------
 
-    /// <summary>Alt+↑ / Alt+↓ in the Markdown source: the selected lines swap with the line above / below.</summary>
+    /// <summary>
+    /// The Markdown source takes the formatted mode's keys too (they write the marks): Ctrl+B / I / E, Ctrl+Shift+S, Ctrl+0–4,
+    /// Ctrl+Shift+7 / 8 / 9, Ctrl+Enter (the line's box), Ctrl+\; Enter continues a list or quote (an empty item ends it),
+    /// Tab / Shift+Tab move a list item in and out, Alt+↑ / ↓ move the lines.
+    /// </summary>
     void OnSrcKey(object sender, KeyEventArgs e)
     {
+        var mods = Keyboard.Modifiers;
         var key = e.Key == Key.System ? e.SystemKey : e.Key;
-        if (Keyboard.Modifiers != ModifierKeys.Alt || key is not (Key.Up or Key.Down)) return;
+        const ModifierKeys CtrlShift = ModifierKeys.Control | ModifierKeys.Shift;
+        Action? act = null;
+        if (SharedKey(mods, key)) { e.Handled = true; return; }
+        if (mods == ModifierKeys.Alt && key is Key.Up or Key.Down) act = () => SrcMoveLines(key);
+        else if (mods == CtrlShift && key is Key.D7 or Key.D8 or Key.D9 or Key.L or Key.N)
+            act = () => SrcPrefix(key switch { Key.D7 or Key.N => "1. ", Key.D9 => "- [ ] ", _ => "- " });
+        else if (mods == CtrlShift && key == Key.S) act = () => SrcWrap("~~");
+        else if (mods == ModifierKeys.Control)
+            act = key switch
+            {
+                Key.B => () => SrcWrap("**"),
+                Key.I => () => SrcWrap("*"),
+                Key.E => () => SrcWrap("`"),
+                Key.D0 => () => SrcPrefix(""),
+                Key.D1 or Key.D2 or Key.D3 or Key.D4 => () => SrcPrefix(new string('#', key - Key.D0) + " "),
+                Key.Enter => SrcTick,
+                _ => null,
+            };
+        else if (key == Key.Tab && mods is ModifierKeys.None or ModifierKeys.Shift && SrcIsItem()) act = () => SrcIndent(mods == ModifierKeys.None);
+        else if (key == Key.Enter && mods == ModifierKeys.None) act = SrcEnter;
+        if (act == null) return;
         e.Handled = true;
+        act();
+        QueueState();
+    }
+
+    /// <summary>A Markdown mark typed over selected source text wraps it (the selection stays: a second * makes **bold**).</summary>
+    void OnSrcText(object sender, TextCompositionEventArgs e)
+    {
+        if (_src.SelectionLength == 0 || e.Text is not ("`" or "~" or "*" or "_")) return;
+        e.Handled = true;
+        var mark = e.Text == "~" ? "~~" : e.Text;
+        int s = _src.SelectionStart;
+        var sel = _src.SelectedText;
+        SrcReplace(s, s + sel.Length, mark + sel + mark);
+        _src.Select(s + mark.Length, sel.Length);
+    }
+
+    static readonly Regex SrcItemRe = new(@"^(\s*)([-*+] \[[ xX]\] |[-*+] |(\d{1,9})\. |> ?)(.*)$");
+
+    /// <summary>
+    /// Enter at the end of a source line (for the self-test too): the next line's mark – "- ", "2. ", "- [ ] ", "> " at the same
+    /// indent; "" for an empty item (the list ends); null for a line that is not an item. <paramref name="body"/>: where the text starts.
+    /// </summary>
+    public static string? SrcContinuation(string line, out int body)
+    {
+        body = 0;
+        var m = SrcItemRe.Match(line.TrimEnd('\r'));
+        if (!m.Success) return null;
+        body = m.Groups[4].Index;
+        if (m.Groups[4].Value.Trim().Length == 0) return "";
+        var mark = m.Groups[2].Value;
+        if (m.Groups[3].Success) mark = (long.Parse(m.Groups[3].Value) + 1) + ". ";
+        else if (mark.Contains('[')) mark = mark[0] + " [ ] ";
+        else if (mark[0] == '>') mark = "> ";
+        return m.Groups[1].Value + mark;
+    }
+
+    /// <summary>
+    /// Enter in the source: a list item or quote goes on with the next mark (what was after the caret moves into the new item);
+    /// on an empty item the mark goes – a nested one steps out a level first. Always a plain "\n" (no "\r" in the text).
+    /// </summary>
+    void SrcEnter()
+    {
+        var t = _src.Text;
+        int s = _src.SelectionStart, len = _src.SelectionLength;
+        int ls = s == 0 ? 0 : t.LastIndexOf('\n', s - 1) + 1;
+        int le = t.IndexOf('\n', s + len);
+        if (le < 0) le = t.Length;
+        var next = SrcContinuation(t[ls..le], out int body);
+        if (next == "" && len == 0 && s - ls >= body)
+        {
+            var line = t[ls..le];
+            int indent = line.Length - line.TrimStart(' ').Length;
+            if (indent >= 2) { SrcReplace(ls, ls + 2, "", Math.Max(0, s - ls - 2)); return; } // a level out
+            SrcReplace(ls, le, "", 0); // the list ends here: a plain line
+            return;
+        }
+        var add = "\n" + (next is { Length: > 0 } && s - ls >= body ? next : "");
+        SrcReplace(s, s + len, add, add.Length);
+    }
+
+    bool SrcIsItem()
+    {
+        var (ls, le) = SrcLines();
+        var first = _src.Text[ls..le].Split('\n')[0];
+        return SrcContinuation(first, out _) != null && !first.TrimStart().StartsWith('>');
+    }
+
+    /// <summary>Ctrl+Enter in the source: the line's box ticked / unticked, or the line made a box.</summary>
+    void SrcTick()
+    {
+        var (ls, le) = SrcLines();
+        var line = _src.Text[ls..le].Split('\n')[0];
+        var m = Regex.Match(line, @"^(\s*[-*+] \[)([ xX])\]");
+        int caret = _src.CaretIndex;
+        if (m.Success) { int at = ls + m.Groups[2].Index; SrcReplace(at, at + 1, m.Groups[2].Value == " " ? "x" : " "); _src.Select(caret, 0); }
+        else SrcPrefix("- [ ] ");
+    }
+
+    /// <summary>Alt+↑ / Alt+↓ in the Markdown source: the selected lines swap with the line above / below.</summary>
+    void SrcMoveLines(Key key)
+    {
         var t = _src.Text.Replace("\r", "");
         var (ls, le) = SrcLines();
         int selStart = _src.SelectionStart, selLen = _src.SelectionLength;
