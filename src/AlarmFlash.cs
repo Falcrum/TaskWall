@@ -146,7 +146,7 @@ static class AlarmFlash
             brush.BeginAnimation(SolidColorBrush.ColorProperty, new ColorAnimation(rest, peak, period)
                 { AutoReverse = true, RepeatBehavior = RepeatBehavior.Forever, EasingFunction = ease });
         }
-        if (!Th.Studio) // the flat theme has no light
+        if (!Th.Studio && !el.ClipToBounds) // the flat theme has no light; a clipped item (day view blocks) would cut its glow: the pulse alone
         {
             var fx = new DropShadowEffect { Color = c, ShadowDepth = 0, BlurRadius = 12, Opacity = 0 };
             el.Effect = fx;
